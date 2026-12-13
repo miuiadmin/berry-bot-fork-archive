@@ -2,7 +2,8 @@ import { HUB_CLOCK_HEADER, HubClock, parseHubClockHeader } from '@/lib/hubClock'
 import { getConfiguredEndpointPool, isTransportFailureStatus, type EndpointPool } from '@/lib/endpointPool'
 // `decodeJwtClaims` reads the token's `ns` (tenant) claim — half of the identity a remembered validator is bound
 // to (`noteConditionalIdentity`). `offlineCache` pulls in nothing from this module, so there is no cycle.
-import { decodeJwtClaims } from '@/lib/offlineCache'
+import { WARM_BUDGET } from '@/lib/sessionPageWarmup'
+import { decodeJwtClaims, estimateStructuredBytes } from '@/lib/offlineCache'
 import type {
     AttachedJob,
     BotItemAskRequest,
@@ -630,8 +631,21 @@ export type MessagesPageOptions = {
     previewMode?: boolean
 }
 
+// Speculative pages are a small in-memory handoff, never durable history.
+// The normal (shorter, adaptive) tap TTL still applies once promoted.
+export const WARM_PAGE_TTL_MS = 30_000
+export const MAX_WARM_PAGES = WARM_BUDGET.perScope
+const MAX_WARM_PAGE_BYTES = WARM_BUDGET.perWindowBytes
+const WARM_PAGE_BUDGET = WARM_BUDGET.totalBytes
+
 type PrefetchedPage = {
     sessionId: string
+    /** A tap takes ownership and detaches the scheduler's cancellation. */
+    warm?: { version: string; bytes: number; detach: () => void }
+    warmExpiresAt?: number
+    headersArrived?: () => boolean
+    stillRelevant?: () => boolean
+    isCurrent: () => boolean
     /** The query the page answers, the client's own `withRowHashes` included. */
     query: string
     at: number
@@ -1089,14 +1103,14 @@ export class ApiClient {
 
     private async request<T>(
         path: string,
-        init?: ApiRequestInit,
+        init?: ApiRequestInit & { onHeaders?: () => void },
         attempt: number = 0,
         overrideToken?: string | null
     ): Promise<T> {
         // `timeoutMs` is for this method and not for fetch; `onNotModified` is the caller's own answer to a
         // `304` and never goes on the wire — it is read below to decide, with the method, whether this read may
         // go out conditional at all.
-        const { timeoutMs, signal, onNotModified, ...rest } = init ?? {}
+        const { timeoutMs, signal, onNotModified, onHeaders, ...rest } = init ?? {}
         const method = (rest.method ?? 'GET').toUpperCase()
         const changesSomething = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
         const waitMs = timeoutMs !== undefined
@@ -1149,6 +1163,7 @@ export class ApiClient {
                 headers,
                 ...(wait.signal ? { signal: wait.signal } : {})
             })
+            onHeaders?.()
             // Sampled before any status branch, because a `304` is where the header matters most: it has no body,
             // so the header is the only clock it carries, and a client that sampled bodies alone would age the
             // hub's verdicts from the last full body it saw. `200` samples here too; a route without the header
@@ -1709,7 +1724,32 @@ export class ApiClient {
         const prefetched = this.takePrefetchedPage(sessionId, full)
         if (prefetched) {
             this.cutPrefetchedWith(prefetched, signal)
-            return await prefetched.response
+            // A low-priority GET stuck before headers must not hold a tap for
+            // the full transport deadline. Stop it before the one foreground
+            // retry below. Never discard a downloading body or time out a tap
+            // that started on the foreground in the first place.
+            let handoff: ReturnType<typeof setTimeout> | undefined
+            if (prefetched.headersArrived && !prefetched.headersArrived()) {
+                const rtt = typeof navigator === 'undefined' ? 0
+                    : (navigator as Navigator & { connection?: { rtt?: number } }).connection?.rtt ?? 0
+                const budget = Math.min(4000, Math.max(350, 3 * rtt, 2 * (this.pageTimeEwma ?? 0)))
+                handoff = setTimeout(() => {
+                    if (!prefetched.headersArrived?.()) {
+                        prefetched.abort(new SupersededRequestError('Slow background page ceded to foreground'))
+                    }
+                }, budget)
+            }
+            try {
+                const result = await prefetched.response
+                if (signal?.aborted) throw signal.reason
+                if (!prefetched.isCurrent()) throw new SupersededRequestError('Prefetch identity changed')
+                if (prefetched.stillRelevant?.() !== false) return result
+            } catch (error) {
+                // Speculative work must not turn an open into a failed load.
+                if (prefetched.warmExpiresAt === undefined || signal?.aborted || !prefetched.isCurrent()) throw error
+            } finally {
+                clearTimeout(handoff)
+            }
         }
         return await this.timedPage(() => this.request<MessagesResponse>(this.messagesUrl(sessionId, full), { signal }))
     }
@@ -1743,12 +1783,29 @@ export class ApiClient {
         return response
     }
 
+    private forgetPrefetchedPage(key: string, entry: PrefetchedPage): void {
+        if (this.prefetchedPages.get(key) !== entry) return
+        this.prefetchedPages.delete(key)
+        entry.warm?.detach()
+        entry.abort(new SupersededRequestError('The prefetched page is no longer current'))
+    }
+
     private dropExpiredPrefetchedPages(now: number = Date.now()): void {
         for (const [key, entry] of this.prefetchedPages) {
-            if (now - entry.at > this.getPrefetchedPageTtlMs()) {
-                this.prefetchedPages.delete(key)
-                // Still out after all that time: nobody will take it, and it is only reading the line.
-                entry.abort(new SupersededRequestError('The prefetched page expired before anything asked for it'))
+            const ttl = entry.warm ? WARM_PAGE_TTL_MS : this.getPrefetchedPageTtlMs()
+            if (!entry.isCurrent() || now < entry.at || now - entry.at >= ttl
+                || (entry.warmExpiresAt !== undefined && now >= entry.warmExpiresAt)) {
+                this.forgetPrefetchedPage(key, entry)
+            }
+        }
+    }
+
+    /** Invalidate speculative bytes immediately, even if new work is paused. */
+    reconcileWarmMessages(versions: ReadonlyMap<string, string>): void {
+        this.dropExpiredPrefetchedPages()
+        for (const [key, entry] of this.prefetchedPages) {
+            if (entry.warm && versions.get(entry.sessionId) !== entry.warm.version) {
+                this.forgetPrefetchedPage(key, entry)
             }
         }
     }
@@ -1759,6 +1816,11 @@ export class ApiClient {
         const key = ApiClient.prefetchedKey(sessionId, query)
         const entry = this.prefetchedPages.get(key)
         if (!entry) return null
+        if (entry.warm) {
+            // No tap promoted it. A foreground validation must hit the Hub.
+            this.forgetPrefetchedPage(key, entry)
+            return null
+        }
         // Taken once: the next request of this shape is a new request.
         this.prefetchedPages.delete(key)
         return entry
@@ -1821,28 +1883,104 @@ export class ApiClient {
         this.stashPrefetchedPage(sessionId, reconcileManifestQuery(epoch))
     }
 
-    private stashPrefetchedPage(sessionId: string, query: string): void {
+    /** Start only the same first page the click path can take. No manifest,
+     *  no window activation and no publication to any frontend store. */
+    async warmMessages(
+        sessionId: string,
+        options: MessagesPageOptions,
+        version: string,
+        signal: AbortSignal,
+        stillRelevant?: () => boolean
+    ): Promise<MessagesResponse | undefined> {
+        const { query, latestPage } = this.messagesQuery(options)
+        if (!latestPage || !options.limit || signal.aborted || !this.getAuthToken()) return
+        const full = `${query}&withRowHashes=1`
+        this.dropExpiredPrefetchedPages()
+        const key = ApiClient.prefetchedKey(sessionId, full)
+        const existing = this.prefetchedPages.get(key)
+        if (existing && !existing.warm) return // foreground owns it
+        if (existing?.warm?.version === version) {
+            await existing.response
+            return
+        }
+        if (existing) this.forgetPrefetchedPage(key, existing)
+        const entry = this.stashPrefetchedPage(sessionId, full, true)
+        const cancel = () => this.forgetPrefetchedPage(key, entry)
+        const detach = () => signal.removeEventListener('abort', cancel)
+        entry.stillRelevant = stillRelevant
+        entry.warm = { version, bytes: 0, detach }
+        signal.addEventListener('abort', cancel, { once: true })
+        try {
+            const result = await entry.response
+            this.dropExpiredPrefetchedPages()
+            if (!entry.warm || this.prefetchedPages.get(key) !== entry) return
+            if (result.page.direction !== 'latest' || result.page.reset) {
+                cancel()
+                return
+            }
+            entry.warm.bytes = estimateStructuredBytes(result, MAX_WARM_PAGE_BYTES + 1)
+            if (entry.warm.bytes > MAX_WARM_PAGE_BYTES) {
+                cancel()
+                return
+            }
+            let count = 0
+            let bytes = 0
+            for (const [otherKey, other] of [...this.prefetchedPages].reverse()) {
+                if (!other.warm) continue
+                bytes += other.warm.bytes
+                if (++count > MAX_WARM_PAGES || bytes > WARM_PAGE_BUDGET) this.forgetPrefetchedPage(otherKey, other)
+            }
+            return this.prefetchedPages.get(key) === entry ? result : undefined
+        } catch (error) {
+            if (entry.warm && this.prefetchedPages.get(key) === entry) {
+                cancel()
+                throw error
+            }
+            return undefined
+        } finally {
+            detach()
+        }
+    }
+
+    private stashPrefetchedPage(sessionId: string, query: string, background = false): PrefetchedPage {
         this.dropExpiredPrefetchedPages()
         const key = ApiClient.prefetchedKey(sessionId, query)
-        // A second tap for the same page supersedes the unconsumed prefetch: cut it so two
-        // copies of the same manifest or first page do not download side by side (S14).
         const existing = this.prefetchedPages.get(key)
-        if (existing) {
-            this.prefetchedPages.delete(key)
-            existing.abort(new SupersededRequestError('The prefetched page was asked for again before anything took it'))
+        if (existing?.warmExpiresAt !== undefined && existing.stillRelevant?.() !== false) {
+            existing.warm?.detach()
+            existing.warm = undefined
+            existing.at = Date.now()
+            return existing
         }
+        if (existing) this.forgetPrefetchedPage(key, existing)
         const controller = new AbortController()
         const startedAt = Date.now()
-        const response = this.request<MessagesResponse>(this.messagesUrl(sessionId, query), { signal: controller.signal })
-        // It is the line's page time this page shows, whoever takes the page and whenever they do.
-        void response.then(() => this.notePageTime(startedAt), () => {})
-        this.prefetchedPages.set(key, {
-            sessionId,
-            query,
-            at: Date.now(),
-            response,
-            abort: (reason: unknown) => controller.abort(reason)
+        // Each ApiClient has an immutable logical Hub. Bind even a completed
+        // handoff to the credentials that fetched it, not just the session id.
+        const token = this.getAuthToken()
+        const isCurrent = () => token === this.getAuthToken()
+        let received = false
+        const response = this.request<MessagesResponse>(this.messagesUrl(sessionId, query), {
+            signal: controller.signal,
+            ...(background ? { priority: 'low' as const, onHeaders: () => { received = true } } : {})
+        }).then(result => {
+            if (!isCurrent()) throw new SupersededRequestError('Prefetch identity changed')
+            return result
         })
+        const entry: PrefetchedPage = {
+            sessionId, query, at: startedAt, response, isCurrent,
+            warmExpiresAt: background ? startedAt + WARM_PAGE_TTL_MS : undefined,
+            headersArrived: background ? () => received : undefined,
+            abort: (reason: unknown) => controller.abort(reason)
+        }
+        this.prefetchedPages.set(key, entry)
+        void response.then(() => {
+            if (!background) this.notePageTime(startedAt)
+        }, () => {
+            // A speculative failure after a tap but before getMessages is not reusable.
+            if (background && !entry.warm) this.forgetPrefetchedPage(key, entry)
+        })
+        return entry
     }
 
     /**

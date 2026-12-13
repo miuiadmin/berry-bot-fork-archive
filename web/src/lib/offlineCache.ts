@@ -1,4 +1,8 @@
 import type { AuthResponse } from '@/types/api'
+import {
+    activateTimelineScope, clearTimeline, committed, deleteTimeline, idbRequest as reqP, listTimeline,
+    readTimeline, resetTimelineForTests, warmScope, writeTimeline, type TimelineEntry
+} from './timelineCache'
 
 export const OFFLINE_CACHE_DB_NAME = 'hapi-offline-cache'
 export const OFFLINE_CACHE_DB_VERSION = 1
@@ -69,8 +73,32 @@ export function inferAuthSourceNamespace(
     return 'default'
 }
 
-export const setActiveOfflineCacheScope = (scope: string | null): void => { activeScope = scope }
 export const getActiveOfflineCacheScope = (): string => activeScope ?? buildOfflineCacheScope('', 'default')
+
+const scopeListeners = new Set<() => void>()
+
+/** Synchronous: no stale in-memory window may seed a newly activated scope. */
+export function onOfflineScopeInvalidated(listener: () => void): () => void {
+    scopeListeners.add(listener)
+    return () => { scopeListeners.delete(listener) }
+}
+
+function invalidateScope(): void {
+    for (const listener of [...scopeListeners]) {
+        try { listener() } catch { /* one observer must not prevent revocation */ }
+    }
+}
+
+export function setActiveOfflineCacheScope(scope: string | null): void {
+    const previous = getActiveOfflineCacheScope()
+    activeScope = scope
+    const next = getActiveOfflineCacheScope()
+    if (previous !== next) {
+        activateTimelineScope(next)
+        activateTimelineScope(warmScope(next))
+        invalidateScope()
+    }
+}
 
 export function isIndexedDbAvailable(): boolean {
     try { return typeof globalThis.indexedDB?.open === 'function' } catch { return false }
@@ -105,11 +133,6 @@ function openDb(): Promise<IDBDatabase | null> {
     }))
 }
 
-const reqP = <T>(req: IDBRequest<T>) => new Promise<T>((res, rej) => {
-    req.onsuccess = () => res(req.result)
-    req.onerror = () => rej(req.error)
-})
-
 async function withTx<T>(
     stores: string | string[],
     mode: IDBTransactionMode,
@@ -119,16 +142,7 @@ async function withTx<T>(
     const db = await openDb()
     if (!db) return fallback
     try {
-        const tx = db.transaction(stores, mode)
-        const done = mode === 'readwrite'
-            ? new Promise<void>((res, rej) => {
-                tx.oncomplete = () => res()
-                tx.onerror = tx.onabort = () => rej(tx.error)
-            })
-            : null
-        const result = await run(tx)
-        if (done) await done
-        return result
+        return await committed(db.transaction(stores, mode), run)
     } catch {
         return fallback
     }
@@ -206,70 +220,66 @@ export async function readOfflineAuthHint(scope: string, now = Date.now()): Prom
 
 export const clearOfflineAuthHint = (scope: string): Promise<void> => deleteOfflineMeta(scope, 'auth_hint')
 
-export function readOfflineWindow<T>(scope: string, sessionId: string): Promise<T | null> {
-    return withTx(OFFLINE_WINDOWS_STORE, 'readwrite', async (tx) => {
+export async function readOfflineWindow<T>(scope: string, sessionId: string): Promise<T | null> {
+    if (!isIndexedDbAvailable()) return null
+    const result = await readTimeline<T>(scope, sessionId, nextLruAt())
+    if (result.kind === 'hit') return result.value
+    if (result.kind !== 'miss') return null
+    // Demand-load the old snapshot once. Never let a late seed overwrite a
+    // concurrent foreground write, delete, eviction or scope clear.
+    const legacy = await withTx(OFFLINE_WINDOWS_STORE, 'readonly', async tx => {
         const store = tx.objectStore(OFFLINE_WINDOWS_STORE)
-        const r = await reqP<WindowRow<T> | undefined>(store.get(`${scope}::${sessionId}`))
-        if (!r || r.scope !== scope) return null
-        r.lruAt = nextLruAt()
-        store.put(r)
-        return r.payload
+        const row = await reqP<WindowRow<T> | undefined>(store.get(`${scope}::${sessionId}`))
+        return row?.scope === scope && row.sessionId === sessionId ? row : null
     }, null)
+    if (!legacy) return null
+    if (await writeOfflineWindow(scope, sessionId, legacy.payload, legacy.bytes, { seedOnly: true })) return legacy.payload
+    const current = await readTimeline<T>(scope, sessionId, nextLruAt())
+    return current.kind === 'hit' ? current.value : null
 }
 
-export function writeOfflineWindow<T>(scope: string, sessionId: string, payload: T, approxBytes?: number): Promise<boolean> {
-    const bytes = approxBytes ?? estimateStructuredBytes(payload)
-    if (bytes > maxWinBytes) return Promise.resolve(false)
-    return withTx(OFFLINE_WINDOWS_STORE, 'readwrite', async (tx) => {
-        const store = tx.objectStore(OFFLINE_WINDOWS_STORE)
-        const pk = `${scope}::${sessionId}`
-        store.put({ pk, scope, sessionId, payload, bytes, lruAt: nextLruAt() })
+export async function writeOfflineWindow<T>(scope: string, sessionId: string, payload: T, approxBytes?: number,
+    options?: { seedOnly?: boolean }): Promise<boolean> {
+    if (!isIndexedDbAvailable()) return false
+    try {
+        return await writeTimeline(scope, sessionId, payload, approxBytes ?? estimateStructuredBytes(payload), nextLruAt(), {
+            perScope: maxWindows, perWindowBytes: maxWinBytes, totalBytes: maxTotalBytes
+        }, options?.seedOnly === true)
+    } catch { return false }
+}
 
-        const deleted = new Set<string>()
-        const scoped = await getScopeWindows(store, scope)
-        if (scoped.length > maxWindows) {
-            scoped.sort((a, b) => a.lruAt - b.lruAt)
-            let excess = scoped.length - maxWindows
-            for (const r of scoped) {
-                if (excess <= 0) break
-                if (r.pk !== pk) { store.delete(r.pk); deleted.add(r.pk); excess -= 1 }
+export async function deleteOfflineWindow(scope: string, sessionId: string): Promise<void> {
+    if (!isIndexedDbAvailable()) return
+    await Promise.all([
+        deleteTimeline(scope, sessionId),
+        deleteTimeline(warmScope(scope), sessionId),
+        withTx(OFFLINE_WINDOWS_STORE, 'readwrite', async tx => {
+            const store = tx.objectStore(OFFLINE_WINDOWS_STORE)
+            const row = await reqP<WindowRow | undefined>(store.get(`${scope}::${sessionId}`))
+            if (row?.scope === scope && row.sessionId === sessionId) store.delete(row.pk)
+        }, undefined)
+    ])
+}
+
+export function listOfflineWindows(scope: string): Promise<TimelineEntry[]> {
+    return isIndexedDbAvailable() ? listTimeline(scope) : Promise.resolve([])
+}
+
+export async function clearOfflineScope(scope: string): Promise<void> {
+    if (scope === getActiveOfflineCacheScope()) invalidateScope()
+    if (!isIndexedDbAvailable()) return
+    await Promise.all([
+        clearTimeline(scope),
+        clearTimeline(warmScope(scope)),
+        withTx([OFFLINE_META_STORE, OFFLINE_WINDOWS_STORE], 'readwrite', async tx => {
+            const meta = tx.objectStore(OFFLINE_META_STORE)
+            for (const r of await reqP<MetaRow[]>(meta.getAll())) {
+                if (r.scope === scope) meta.delete(r.key)
             }
-        }
-
-        const remaining = (await reqP<WindowRow[]>(store.getAll())).filter((r) => !deleted.has(r.pk))
-        let total = remaining.reduce((s, r) => s + r.bytes, 0)
-        if (total > maxTotalBytes) {
-            remaining.sort((a, b) => a.lruAt - b.lruAt)
-            for (const r of remaining) {
-                if (total <= maxTotalBytes) break
-                if (r.pk !== pk) { store.delete(r.pk); total -= r.bytes }
-            }
-        }
-        return true
-    }, false)
-}
-
-export function deleteOfflineWindow(scope: string, sessionId: string): Promise<void> {
-    return withTx(OFFLINE_WINDOWS_STORE, 'readwrite', async (tx) => {
-        tx.objectStore(OFFLINE_WINDOWS_STORE).delete(`${scope}::${sessionId}`)
-    }, undefined)
-}
-
-export function listOfflineWindows(scope: string): Promise<Array<{ sessionId: string; bytes: number; lruAt: number }>> {
-    return withTx(OFFLINE_WINDOWS_STORE, 'readonly', async (tx) =>
-        (await getScopeWindows(tx.objectStore(OFFLINE_WINDOWS_STORE), scope))
-            .map(({ sessionId, bytes, lruAt }) => ({ sessionId, bytes, lruAt })), [])
-}
-
-export function clearOfflineScope(scope: string): Promise<void> {
-    return withTx([OFFLINE_META_STORE, OFFLINE_WINDOWS_STORE], 'readwrite', async (tx) => {
-        const meta = tx.objectStore(OFFLINE_META_STORE)
-        for (const r of await reqP<MetaRow[]>(meta.getAll())) {
-            if (r.scope === scope) meta.delete(r.key)
-        }
-        const wins = tx.objectStore(OFFLINE_WINDOWS_STORE)
-        for (const r of await getScopeWindows(wins, scope)) wins.delete(r.pk)
-    }, undefined)
+            const wins = tx.objectStore(OFFLINE_WINDOWS_STORE)
+            for (const r of await getScopeWindows(wins, scope)) wins.delete(r.pk)
+        }, undefined)
+    ])
 }
 
 export function setOfflineCacheLimitsForTests(
@@ -281,6 +291,7 @@ export function setOfflineCacheLimitsForTests(
 }
 
 export function resetOfflineCacheForTests(): void {
+    resetTimelineForTests()
     if (dbPromise) void dbPromise.then((db) => { try { db?.close() } catch { /* noop */ } })
     dbPromise = null
     activeScope = null

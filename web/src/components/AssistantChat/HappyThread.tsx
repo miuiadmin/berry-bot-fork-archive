@@ -42,6 +42,20 @@ import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { getShareTurnReasoningLabel, selectShareTurnMetadata } from '@/lib/shareTurnMetadata'
 import { useTransientScrollbar } from '@/hooks/useTransientScrollbar'
 import { queryKeys } from '@/lib/query-keys'
+import {
+    DEFAULT_PAGE_LATENCY_MS,
+    FORWARD_PAGE_RETRY_INTERVAL_MS,
+    HISTORY_PRELOAD_MARGIN_PX,
+    MAX_PRELOAD_MARGIN_PX,
+    MIN_COVERAGE_PROGRESS_PX,
+    ReadingAnchorTracker,
+    ShortWindowAutoPageBudget,
+    UpwardVelocityTracker,
+    forwardPageRequestAllowed,
+    nextLatencyEma,
+    predictivePreloadMarginPx,
+    resolveScrollAnchorTarget
+} from './timelineScrollModel'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { matchesSearchQuery } from '@hapi/protocol'
@@ -175,7 +189,9 @@ const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
 const MANUAL_SCROLL_EPSILON_PX = 1
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
-const HISTORY_PRELOAD_MARGIN_PX = 200
+// HISTORY_PRELOAD_MARGIN_PX and the predictive-scroll budgets live in
+// ./timelineScrollModel (imported above): one source for the model and its
+// tests.
 // Bounded backoff for the same logical history load. A failed page leaves the
 // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
 const COVERAGE_FAILURE_RETRY_DELAY_MS = 1000
@@ -325,8 +341,11 @@ function capturePrependFirstCardMetrics(
 }
 
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id)
-    if (!target || !viewport.contains(target)) {
+    // Resolution falls back to the row carrying the anchor's source message
+    // id: a page that merges tool rows into one group rewrites the row id,
+    // and the merged card keeps the ids of every row it absorbed.
+    const target = resolveScrollAnchorTarget(viewport, anchor)
+    if (!target) {
         return false
     }
     const viewportRect = viewport.getBoundingClientRect()
@@ -990,6 +1009,30 @@ export const HappyThread = memo(function HappyThread(props: {
         failureCount: 0,
         autoPaused: false
     })
+    /**
+     * Reading-position models (V3 Web M3, see ./timelineScrollModel). The
+     * tracker holds the row the reader is looking at so async height changes
+     * above it can be compensated; the velocity tracker and latency EMA size
+     * the predictive preload margin; the budget bounds automatic fills of a
+     * window shorter than the viewport.
+     */
+    const readingAnchorTrackerRef = useRef<ReadingAnchorTracker | null>(null)
+    if (readingAnchorTrackerRef.current === null) {
+        readingAnchorTrackerRef.current = new ReadingAnchorTracker()
+    }
+    const velocityTrackerRef = useRef<UpwardVelocityTracker | null>(null)
+    if (velocityTrackerRef.current === null) {
+        velocityTrackerRef.current = new UpwardVelocityTracker()
+    }
+    const shortWindowAutoBudgetRef = useRef<ShortWindowAutoPageBudget | null>(null)
+    if (shortWindowAutoBudgetRef.current === null) {
+        shortWindowAutoBudgetRef.current = new ShortWindowAutoPageBudget()
+    }
+    const pageLatencyEmaRef = useRef(DEFAULT_PAGE_LATENCY_MS)
+    /** scrollTop right after the last applied older page: renewed automatic demand must show real upward progress past it. */
+    const lastCoverageAppliedScrollTopRef = useRef(0)
+    /** Forward-page demand bookkeeping: `at` + the history version the request was made under. */
+    const forwardRequestStateRef = useRef<{ at: number; historyVersion: number | null }>({ at: 0, historyVersion: null })
 
     const updateScrollbarGutter = useCallback(() => {
         const viewport = viewportRef.current
@@ -1057,6 +1100,10 @@ export const HappyThread = memo(function HappyThread(props: {
     // by an explicit jump to the latest messages or by a new session/target.
     const searchTargetHistoryLockRef = useRef(false)
     const hasMoreNewerRef = useRef(props.hasMoreNewerMessages === true)
+    const historyVersionRef = useRef(props.historyVersion)
+    useLayoutEffect(() => {
+        historyVersionRef.current = props.historyVersion
+    }, [props.historyVersion])
     // A forward page can trim 200 rows off the old end of the window. Message
     // CSS disables browser scroll anchoring, so without restoring an anchor
     // the unchanged scrollTop lands ~200 messages later.
@@ -1116,6 +1163,26 @@ export const HappyThread = memo(function HappyThread(props: {
     useEffect(() => {
         requestForwardPageRef.current = () => {
             if (!hasMoreNewerRef.current || loadingNewerRef.current) return
+            // Demand de-duplication: a request that produced no applied page
+            // (same history version) is retried at most once per interval, so
+            // a synchronous local fill keeps advancing page by page while a
+            // failing fill cannot spin the request loop.
+            const now = Date.now()
+            if (
+                !forwardPageRequestAllowed(
+                    {
+                        loading: false,
+                        lastRequestedAt: forwardRequestStateRef.current.at,
+                        lastRequestedHistoryVersion: forwardRequestStateRef.current.historyVersion
+                    },
+                    now,
+                    historyVersionRef.current,
+                    { retryIntervalMs: FORWARD_PAGE_RETRY_INTERVAL_MS }
+                )
+            ) {
+                return
+            }
+            forwardRequestStateRef.current = { at: now, historyVersion: historyVersionRef.current }
             const load = onLoadNewerRef.current
             if (!load) return
             loadingNewerRef.current = true
@@ -1411,15 +1478,15 @@ export const HappyThread = memo(function HappyThread(props: {
             if (atBottom === atBottomRef.current) {
                 return
             }
-            if (atBottom && searchTargetHistoryLockRef.current) {
-                // A clamped/programmatic scroll can look like the bottom was
-                // reached while the historical search window is being mounted.
-                // Do not let that transient event re-enter tail mode.
+            if (atBottom && (searchTargetHistoryLockRef.current || hasMoreNewerRef.current)) {
+                // The loaded window stops short of the conversation's head:
+                // a search context, or ordinary history whose window trimmed
+                // rows off its newest end (hasMoreNewer). This bottom is the
+                // end of the rows on hand, not the end of the conversation —
+                // entering tail mode would replace the window and jump the
+                // reader back. Stay out of tail (no autoScroll, no atBottom)
+                // and pull the next page forward instead, until the real head.
                 atBottomRef.current = false
-                // The window stops short of the head, so this bottom is the
-                // end of the loaded context rather than the end of the
-                // conversation. Pull the next page forward instead of
-                // stranding the reader (tiann/hapi#1598 review).
                 requestForwardPageRef.current()
                 return
             }
@@ -1525,6 +1592,9 @@ export const HappyThread = memo(function HappyThread(props: {
             if (viewport.scrollTop > lastScrollTopRef.current) {
                 keyboardResumeActive = false
             }
+            // Velocity sample for the predictive preload margin: dense, cheap
+            // (no layout read), and only upward motion counts downstream.
+            velocityTrackerRef.current?.push(viewport.scrollTop, Date.now())
             const intent = getScrollIntent({
                 scrollTop: viewport.scrollTop,
                 scrollHeight: viewport.scrollHeight,
@@ -2039,6 +2109,15 @@ export const HappyThread = memo(function HappyThread(props: {
             failureCount: 0,
             autoPaused: false
         }
+        // Reading-position models start clean per session: the previous
+        // session's anchor, velocity, latency estimate, fill budget and
+        // forward-demand bookkeeping describe a window that is gone.
+        readingAnchorTrackerRef.current?.reset()
+        velocityTrackerRef.current?.reset()
+        shortWindowAutoBudgetRef.current?.reset()
+        pageLatencyEmaRef.current = DEFAULT_PAGE_LATENCY_MS
+        lastCoverageAppliedScrollTopRef.current = 0
+        forwardRequestStateRef.current = { at: 0, historyVersion: null }
         initialScrollSessionRef.current = null
         initialScrollDeadlineRef.current = 0
         clearInitialScrollTimers()
@@ -2440,15 +2519,41 @@ export const HappyThread = memo(function HappyThread(props: {
         }
         const viewportRect = viewport.getBoundingClientRect()
         const sentinelRect = sentinel.getBoundingClientRect()
+        // Predictive margin: while the reader is moving up fast, request the
+        // next older page as far ahead as they will travel during one measured
+        // page latency, instead of the fixed 200px base margin.
+        const preloadMarginPx = predictivePreloadMarginPx({
+            velocityPxPerMs: velocityTrackerRef.current?.upwardVelocityPxPerMs(Date.now()) ?? 0,
+            pageLatencyMs: pageLatencyEmaRef.current,
+            baseMarginPx: HISTORY_PRELOAD_MARGIN_PX,
+            maxMarginPx: MAX_PRELOAD_MARGIN_PX
+        })
         return shouldLoadOlderForViewport({
             scrollHeight: viewport.scrollHeight,
             clientHeight: viewport.clientHeight,
             viewportTop: viewportRect.top,
             sentinelTop: sentinelRect.top,
-            sentinelBottom: sentinelRect.bottom
+            sentinelBottom: sentinelRect.bottom,
+            preloadMarginPx
         })
     }, [])
     needsViewportCoverageRef.current = needsViewportCoverage
+
+    /**
+     * Whether an auto-paused coverage run may continue: a bounded short-window
+     * fill budget, or genuine upward progress past the last applied page.
+     */
+    const renewCoverageDemand = useCallback((): boolean => {
+        const viewport = viewportRef.current
+        if (!viewport) return false
+        const budget = shortWindowAutoBudgetRef.current
+        const isShortWindow = viewport.scrollHeight <= viewport.clientHeight + 1
+        if (budget?.canAutoLoad(isShortWindow)) {
+            budget.consume()
+            return true
+        }
+        return viewport.scrollTop < lastCoverageAppliedScrollTopRef.current - MIN_COVERAGE_PROGRESS_PX
+    }, [])
 
     const scheduleCoverageAfterSettling = useCallback(() => {
         clearCoverageCheckTimer()
@@ -2543,6 +2648,7 @@ export const HappyThread = memo(function HappyThread(props: {
         }
         historyLoaderRef.current = { ...state, phase: 'loading' }
 
+        const attemptStartedAt = Date.now()
         void (async () => {
             let outcome: OlderLoadOutcome
             try {
@@ -2582,6 +2688,9 @@ export const HappyThread = memo(function HappyThread(props: {
             }
 
             if (outcome.kind === 'applied') {
+                // Feed the measured request→apply latency into the predictive
+                // preload margin's latency estimate.
+                pageLatencyEmaRef.current = nextLatencyEma(pageLatencyEmaRef.current, Date.now() - attemptStartedAt)
                 const pending = pendingScrollRef.current
                 if (!pending || pending.runId !== runId) {
                     finishStoppedAttempt(current, 'transient-stop')
@@ -2663,7 +2772,16 @@ export const HappyThread = memo(function HappyThread(props: {
         let state = historyLoaderRef.current
         if (source === 'coverage') {
             if (state.autoPaused) {
-                return Promise.resolve('terminal-stop')
+                // An applied page consumes automatic demand; a new one needs
+                // renewed demand, in one of exactly two forms:
+                //  - a window still shorter than the viewport, while the
+                //    bounded fill budget lasts (V3: at most two extra pages);
+                //  - real upward progress past the last applied page's
+                //    position — momentum scrolling produces it, render /
+                //    resize / scroll-restoration events do not.
+                if (!renewCoverageDemand()) {
+                    return Promise.resolve('terminal-stop')
+                }
             }
             if (
                 !isReadyForAutomaticCoverage()
@@ -2728,7 +2846,8 @@ export const HappyThread = memo(function HappyThread(props: {
         isInitialScrollSettling,
         canBypassInitialSettlingForUncoveredTail,
         isReadyForAutomaticCoverage,
-        needsViewportCoverage
+        needsViewportCoverage,
+        renewCoverageDemand
     ])
     requestOlderRef.current = requestOlder
 
@@ -2760,6 +2879,13 @@ export const HappyThread = memo(function HappyThread(props: {
             clearCoverageCheckTimer()
             return
         }
+        // A window that is no longer short re-arms the bounded automatic fill:
+        // a later collapse back to short starts a fresh, bounded episode.
+        const budgetViewport = viewportRef.current
+        shortWindowAutoBudgetRef.current?.noteWindow(
+            budgetViewport !== null
+                && budgetViewport.scrollHeight <= budgetViewport.clientHeight + 1
+        )
         if (
             !props.hasMoreMessages
             || props.isSyncingTail
@@ -2846,6 +2972,9 @@ export const HappyThread = memo(function HappyThread(props: {
                 // pre-reflow anchor for the observer to restore first.
                 if (content.getBoundingClientRect().width !== lastWidth) return
                 anchor = captureReadingAnchor()
+                // The reading-anchor keeper's baseline moves with the reader:
+                // a later async resize above the row is drift, not a scroll.
+                readingAnchorTrackerRef.current?.record(anchor, viewport.scrollTop)
             })
         }
         viewport.addEventListener('scroll', handleScroll, { passive: true })
@@ -2853,6 +2982,37 @@ export const HappyThread = memo(function HappyThread(props: {
         let resizeFrame: number | null = null
         let viewportDirty = false
         let contentDirty = false
+
+        /**
+         * Compensate async height changes (Shiki highlighting, images, math,
+         * tool groups unfolding) that land ABOVE the row the reader is on:
+         * with browser scroll anchoring disabled on message rows, the growth
+         * shifts what the reader is looking at even though they never
+         * scrolled. Only compensates when no scroll happened since the
+         * record — a reader who moved gets their new position adopted
+         * instead (the tracker refuses to fight an active reader).
+         */
+        const compensateReadingAnchorDrift = () => {
+            const tracker = readingAnchorTrackerRef.current
+            const anchorId = tracker?.anchorId
+            if (!tracker || !anchorId) return
+            // The pending older-page restore owns the viewport until it
+            // lands; anything it does is not reading drift.
+            if (pendingScrollRef.current) return
+            if (historyLoaderRef.current.phase === 'awaiting-render') return
+            const target = resolveScrollAnchorTarget(viewport, { id: anchorId })
+            if (!target) return
+            const viewportRect = viewport.getBoundingClientRect()
+            const targetRect = target.getBoundingClientRect()
+            const delta = tracker.compensationFor(
+                { id: anchorId, topOffset: targetRect.top - viewportRect.top },
+                viewport.scrollTop,
+                { viewportHeight: viewport.clientHeight }
+            )
+            if (delta === null) return
+            viewport.scrollTop += delta
+            lastScrollTopRef.current = viewport.scrollTop
+        }
 
         const flushResize = () => {
             resizeFrame = null
@@ -2880,7 +3040,15 @@ export const HappyThread = memo(function HappyThread(props: {
                         : anchor.topOffset
                     restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
                 }
+                if (!widthChanged) {
+                    // Height-only content growth: keep the reading row where
+                    // the reader left it. (Width reflow was restored above and
+                    // already moved scrollTop, so the tracker would — rightly —
+                    // decline to double-adjust on those frames.)
+                    compensateReadingAnchorDrift()
+                }
                 anchor = captureReadingAnchor()
+                readingAnchorTrackerRef.current?.record(anchor, viewport.scrollTop)
 
                 // Message DOM can grow after messagesVersion commits (assistant-ui
                 // updates its external runtime in an effect, then markdown/tool
@@ -3021,6 +3189,10 @@ export const HappyThread = memo(function HappyThread(props: {
                 cancelResidualScrollMomentum(viewport)
             }
             lastScrollTopRef.current = viewport.scrollTop
+            // Renewed automatic demand must show upward progress past this
+            // position (see renewCoverageDemand): momentum scrolling does,
+            // render/resize/restore events do not.
+            lastCoverageAppliedScrollTopRef.current = viewport.scrollTop
             pendingScrollRef.current = null
             clearFailureRetryTimer()
             historyLoaderRef.current = {

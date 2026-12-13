@@ -212,7 +212,6 @@ export function SessionsPage() {
     // While SSE is live the poll is only a fallback floor: patches land
     // sub-second, so the active-session fast cadence never kicks in.
     const { sessions, isLoading, error, refetch } = useSessions(api, { eagerInterval: eagerLoading, sseConnected })
-    useEagerSessionPrefetch(api, sessions, eagerLoading, sessionListView.baselineMode, sseConnected)
     const [initializedHub, setInitializedHub] = useState<string | null>(null)
     const { machines } = useMachines(api, true)
     const handleRefresh = useCallback(() => {
@@ -246,6 +245,8 @@ export function SessionsPage() {
     )
     const sessionMatch = matchRoute({ to: '/sessions/$sessionId', fuzzy: true })
     const selectedSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
+    // An outage may accelerate list polling. It must not implicitly opt the user into downloading other chats.
+    useEagerSessionPrefetch(api, sessions, sessionListView.eagerLoading, sessionListView.baselineMode, sseConnected, selectedSessionId)
     const selectedSession = useMemo(
         () => selectedSessionId ? sessions.find((session) => session.id === selectedSessionId) ?? null : null,
         [selectedSessionId, sessions]

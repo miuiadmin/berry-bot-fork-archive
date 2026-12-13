@@ -56,6 +56,7 @@ import { getNotificationClickHref, NOTIFICATION_CLICK_ACK_TYPE } from '@/lib/not
 import {
     buildOfflineCacheScope,
     clearOfflineAuthHint,
+    clearOfflineScope,
     decodeJwtClaims,
     isIndexedDbAvailable,
     readOfflineMeta,
@@ -403,10 +404,13 @@ function AppInner() {
     const abandonRecovery = useCallback(() => {
         if (authSource?.type === 'telegram' || isTelegramApp()) return
         cancelRecovery()
-        void clearOfflineAuthHint(offlineScope)
+        // Without a token offlineScope is inferred (default); never remove a
+        // different account's windows when abandoning a failed sign-in.
+        if (token) void clearOfflineScope(offlineScope)
+        else void clearOfflineAuthHint(offlineScope)
         clearAuth()
         clearSignInUrl(true)
-    }, [authSource, cancelRecovery, clearSignInUrl, clearAuth, offlineScope])
+    }, [authSource, cancelRecovery, clearSignInUrl, clearAuth, offlineScope, token])
 
     useEffect(() => {
         if (!api || !token) {

@@ -1,5 +1,6 @@
 import type { ApiClient } from '@/api/client'
 import { INITIAL_PAGE_SIZE, getReconcileManifestEpoch, noteSessionTap } from '@/lib/windowStoreBridge'
+import { noteWarmupTap } from '@/lib/sessionPageWarmup'
 import { prepareSessionOpenResourceTimings } from '@/lib/sessionOpenTrace'
 
 /**
@@ -26,6 +27,7 @@ export function prefetchSessionOpenPage(api: ApiClient | null, sessionId: string
     if (!api || typeof api.prefetchMessages !== 'function') return
     // A previous visit's stalled sync (nobody is watching it now) would hold
     // Chrome's per-URL slot and keep this tap's first page queued behind it.
+    noteWarmupTap(api, sessionId)
     noteSessionTap(sessionId)
     // The first request leaves now: the open timeline must not clear the
     // request log after it.

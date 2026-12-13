@@ -2,7 +2,11 @@ import { act, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '@/api/client'
+import { ApiClient } from '@/api/client'
+import { electSessionWarmup, holdSessionWarmup, noteWarmupTap, sessionWarmVersion } from '@/lib/sessionPageWarmup'
+import * as warmCache from '@/lib/warmSessionCache'
+import * as offline from '@/lib/offlineCache'
+import { prefetchSessionOpenPage } from '@/lib/sessionOpenPrefetch'
 import type { SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import {
@@ -36,13 +40,15 @@ async function flush(ms = 0): Promise<void> {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 }
 
-function setup(sessions: SessionSummary[], options: { eager?: boolean; baseline?: boolean; sseConnected?: boolean } = {}) {
+function setup(sessions: SessionSummary[], options: {
+    eager?: boolean; baseline?: boolean; sseConnected?: boolean; selected?: string; transport?: ApiClient
+} = {}) {
     const wrapper = ({ children }: PropsWithChildren) => (
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     )
     return renderHook(
         ({ list, eager, baseline, sseConnected }: { list: SessionSummary[]; eager: boolean; baseline: boolean; sseConnected: boolean }) =>
-            useEagerSessionPrefetch(api, list, eager, baseline, sseConnected),
+            useEagerSessionPrefetch(options.transport ?? api, list, eager, baseline, sseConnected, options.selected),
         {
             wrapper,
             initialProps: {
@@ -67,6 +73,174 @@ afterEach(() => {
     resetNetworkProfileForTests()
     vi.restoreAllMocks()
     vi.useRealTimers()
+})
+
+describe('message warmup', () => {
+    function transport() {
+        const warmMessages = vi.fn().mockResolvedValue(undefined)
+        return { warmMessages, api: { warmMessages, getSession } as unknown as ApiClient }
+    }
+    it('hands the exact speculative latest page to the existing click and open path, without publishing detail', async () => {
+        const client = new ApiClient('integration')
+        const response = { messages: [{ id: 'tail' }], page: { direction: 'latest', epoch: 3 } }
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(response)))
+        const hook = setup([row('recent')], { transport: client })
+        await flush()
+        expect(queryClient.getQueryData(queryKeys.session('recent'))).toBeUndefined()
+        prefetchSessionOpenPage(client, 'recent')
+        hook.unmount()
+        expect(await client.getMessages('recent', { limit: 20 })).toEqual(response)
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(fetch.mock.calls[0]![0]).toBe('/api/sessions/recent/messages?limit=20&minConversation=1&withRowHashes=1')
+    })
+
+    it('ignores heartbeat and reorder changes, but rewarms only changed content even with a fresh detail', async () => {
+        const t = transport()
+        const list = [{ ...row('a', true), contentRevision: 1 }, { ...row('b'), contentRevision: 2 }]
+        queryClient.setQueryData(queryKeys.session('a'), detail)
+        const hook = setup(list, { transport: t.api, sseConnected: true })
+        await flush(60_000)
+        expect(t.warmMessages.mock.calls.map(([id]) => id)).toEqual(['a', 'b'])
+        hook.rerender({ list: [...list].reverse().map(s => ({ ...s, activeAt: 987 })), eager: true, baseline: false, sseConnected: true })
+        await flush(1_000)
+        expect(t.warmMessages).toHaveBeenCalledTimes(2)
+        hook.rerender({ list: [{ ...list[0]!, contentRevision: 3 }, list[1]!], eager: true, baseline: false, sseConnected: true })
+        await flush(1_000)
+        expect(t.warmMessages.mock.calls.map(([id]) => id)).toEqual(['a', 'b', 'a'])
+        hook.unmount()
+    })
+
+    it('prioritizes recent and pinned rows, skips current and archived, caps eager and baseline separately', async () => {
+        const t = transport()
+        noteWarmupTap(t.api, 'last')
+        const list = [row('selected'), { ...row('old'), metadata: { lifecycleState: 'archived' } } as SessionSummary,
+            ...Array.from({ length: 65 }, (_, i) => row(String(i), true)), { ...row('pin'), pinned: true }, row('last')]
+        const hook = setup(list, { transport: t.api, selected: 'selected' })
+        await flush(500)
+        expect(t.warmMessages).not.toHaveBeenCalled()
+        await flush(10_000)
+        expect(t.warmMessages.mock.calls.map(([id]) => id)).toEqual(['last', 'pin', '0', '1', '2'])
+        hook.rerender({ list, eager: true, baseline: true, sseConnected: true })
+        await flush(60_000)
+        expect(t.warmMessages).toHaveBeenCalledTimes(50)
+        expect(getSession.mock.calls.map(([id]) => id)).not.toContain('selected')
+        expect(getSession.mock.calls.map(([id]) => id)).not.toContain('old')
+        hook.unmount()
+    })
+
+    it('yields to nested foreground work, hidden tabs and sending, then runs at most one page at a time', async () => {
+        const t = transport()
+        const a = holdSessionWarmup(t.api)
+        const b = holdSessionWarmup(t.api)
+        const first = deferred<void>()
+        t.warmMessages.mockImplementationOnce(() => first.promise)
+        const hook = setup([row('1'), row('2')], { transport: t.api })
+        a(); a()
+        await flush(800)
+        expect(t.warmMessages).not.toHaveBeenCalled()
+        const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        b()
+        await flush(500)
+        expect(t.warmMessages).not.toHaveBeenCalled()
+        const mutating = vi.spyOn(queryClient, 'isMutating').mockReturnValue(1)
+        visible.mockReturnValue('visible')
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flush(500)
+        expect(t.warmMessages).not.toHaveBeenCalled()
+        mutating.mockReturnValue(0)
+        await flush(1_000)
+        expect(t.warmMessages).toHaveBeenCalledTimes(1)
+        first.resolve()
+        await flush(500)
+        expect(t.warmMessages).toHaveBeenCalledTimes(2)
+        hook.unmount()
+    })
+
+    it('elects one dispatcher per Hub and account, gives up the lock while hidden and tolerates denied locks', async () => {
+        const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+        const held = new Set<string>()
+        const request = vi.fn(async (name: string, opts: { ifAvailable: boolean }, grant: (value: unknown) => Promise<void> | void) => {
+            if (!opts.ifAvailable) throw Error('must not queue')
+            if (held.has(name)) return grant(null)
+            held.add(name)
+            try { await grant({ name }) } finally { held.delete(name) }
+        })
+        Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true })
+        const [a, b, c, denied] = [new AbortController(), new AbortController(), new AbortController(), new AbortController()] as const
+        const [leader, follower, other, fallback] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()] as const
+        const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        try {
+            electSessionWarmup('hub:a', a.signal, leader)
+            electSessionWarmup('hub:a', b.signal, follower)
+            electSessionWarmup('hub:b', c.signal, other)
+            await flush()
+            expect(leader).toHaveBeenLastCalledWith(true)
+            expect(follower).toHaveBeenLastCalledWith(false)
+            expect(other).toHaveBeenLastCalledWith(true)
+            expect(held.size).toBe(2)
+            visible.mockReturnValue('hidden')
+            document.dispatchEvent(new Event('visibilitychange'))
+            await flush()
+            expect(held.size).toBe(0)
+            expect(leader).toHaveBeenLastCalledWith(false)
+            a.abort(); c.abort()
+            visible.mockReturnValue('visible')
+            document.dispatchEvent(new Event('visibilitychange'))
+            await flush()
+            expect(follower).toHaveBeenLastCalledWith(true)
+            b.abort()
+            request.mockRejectedValueOnce(new DOMException('disabled', 'SecurityError'))
+            electSessionWarmup('hub:a', denied.signal, fallback)
+            await flush()
+            expect(fallback).toHaveBeenLastCalledWith(true)
+            expect(held.size).toBe(0)
+        } finally {
+            a.abort(); b.abort(); c.abort(); denied.abort()
+            if (original) Object.defineProperty(navigator, 'locks', original)
+            else Reflect.deleteProperty(navigator, 'locks')
+        }
+    })
+
+    it('checks isolated seeds before issuing HTTP, yields across disk reads and drops results after a scope switch', async () => {
+        const t = transport()
+        const disk = vi.spyOn(offline, 'getActiveOfflineCacheScope').mockReturnValue('hub:a')
+        const read = vi.spyOn(warmCache, 'hasWarmSessionPage').mockResolvedValue(false)
+        const store = vi.spyOn(warmCache, 'saveWarmSessionPage').mockResolvedValue(undefined)
+        const checking = deferred<boolean>()
+        const pending = deferred<unknown>()
+        const result = { messages: [], page: { direction: 'latest' } }
+        read.mockResolvedValueOnce(true).mockReturnValueOnce(checking.promise)
+        t.warmMessages.mockResolvedValueOnce(result).mockReturnValueOnce(pending.promise)
+        const list = [row('seeded'), row('fresh'), row('late')]
+        const hook = setup(list, { transport: t.api })
+        await flush(250)
+        const release = holdSessionWarmup(t.api)
+        checking.resolve(false)
+        await flush(500)
+        expect(t.warmMessages).not.toHaveBeenCalled()
+        release()
+        await flush(1_000)
+        expect(t.warmMessages.mock.calls.map(([id]) => id)).toEqual(['fresh', 'late'])
+        expect(store).toHaveBeenCalledWith('hub:a', 'fresh', sessionWarmVersion(list[1]!), result)
+        disk.mockReturnValue('hub:b')
+        pending.resolve(result)
+        await flush(1_000)
+        expect(store).toHaveBeenCalledTimes(1)
+        hook.unmount()
+    })
+
+    it('leaves newer foreground detail untouched when a background detail arrives late', async () => {
+        const slow = deferred<typeof detail>()
+        getSession.mockImplementationOnce(() => slow.promise)
+        const hook = setup([row('a')])
+        await flush(0)
+        const current = { session: { id: 'a', contentRevision: 10 } }
+        queryClient.setQueryData(queryKeys.session('a'), current)
+        slow.resolve(detail)
+        await flush(1_000)
+        expect(queryClient.getQueryData(queryKeys.session('a'))).toEqual(current)
+        hook.unmount()
+    })
 })
 
 describe('prefetchBackoffMs', () => {

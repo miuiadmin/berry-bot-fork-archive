@@ -46,6 +46,7 @@ import {
 } from '@/lib/message-window-store'
 import {
     getActiveOfflineCacheScope,
+    setActiveOfflineCacheScope,
     listOfflineWindows,
     readOfflineWindow,
     resetOfflineCacheForTests
@@ -1187,7 +1188,7 @@ it('fetches one older context page before first paint when the cold page is tool
         ])
     })
 
-    it('keeps the newest SSE cursor when a forward page finishes behind it', async () => {
+    it('keeps the SSE row but requests the next page from the confirmed boundary', async () => {
         const id = sessionId('forward-sse-cursor')
         const initial = makeAgentMessage({ id: 'initial', seq: 10, at: 1_000 })
         const stalePage = deferred<MessagesResponse>()
@@ -1223,8 +1224,8 @@ it('fetches one older context page before first paint when the cold page is tool
         await syncTailMessages(api, id)
 
         expect(getMessages.mock.calls[2]?.[1]).toEqual({
-            afterAt: 1_200,
-            afterSeq: 12,
+            afterAt: 1_100,
+            afterSeq: 11,
             untilAt: null,
             untilSeq: null,
             epoch: 5,
@@ -1598,7 +1599,7 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).messages).toHaveLength(VISIBLE_WINDOW_SIZE + 2)
     })
 
-    it('falls back to a latest request after the bounded history window overflows', async () => {
+    it('retains a live burst while reading and resumes from the confirmed position', async () => {
         const id = sessionId('history-overflow')
         const initial = makeAgentMessage({ id: 'initial', seq: 1, at: 1 })
         const getMessages = vi.fn()
@@ -1613,12 +1614,13 @@ describe('history view and older pagination', () => {
         ingestIncomingMessages(id, Array.from({ length: HISTORY_WINDOW_SIZE + 10 }, (_, index) =>
             makeAgentMessage({ id: `overflow-${index}`, seq: index + 2, at: index + 2 })
         ))
-        expect(getMessageWindowState(id).messages).toHaveLength(HISTORY_WINDOW_SIZE)
+        expect(getMessageWindowState(id).messages).toHaveLength(HISTORY_WINDOW_SIZE + 11)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
 
         setMessageViewMode(id, 'tail')
         await syncTailMessages(api, id)
 
-        expect(getMessages.mock.calls[1]?.[1]).toEqual({ limit: 200 })
+        expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ afterAt: 1, afterSeq: 1, limit: 200 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('latest')
     })
 
@@ -1845,7 +1847,7 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['fresh'])
     })
 
-    it('rejects an older page that resolves after a reset request starts but before it applies', async () => {
+    it('accepts a same-epoch older page then removes it on confirmed reset, even if it landed mid-request', async () => {
         const id = sessionId('older-before-reset-response')
         const older = deferred<MessagesResponse>()
         const reset = deferred<MessagesResponse>()
@@ -1881,8 +1883,8 @@ describe('history view and older pagination', () => {
             nextBeforeAt: 9_000,
             nextBeforeSeq: 9
         }))
-        expect(await loadingOlder).toEqual({ kind: 'stopped', reason: 'invalidated' })
-        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['initial'])
+        expect((await loadingOlder).kind).toBe('applied')
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['stale-older', 'initial'])
 
         reset.resolve(latestResponse([
             makeAgentMessage({ id: 'fresh', seq: 20, at: 20_000 })
@@ -3198,7 +3200,8 @@ describe('gap recovery', () => {
         const keep = makeUserMessage({ id: 'keep-1', seq: 5, invokedAt: 500, createdAt: 500 })
         const removed = makeUserMessage({ id: 'removed-1', seq: 6, invokedAt: 600, createdAt: 600 })
         const stale = toolCallRow('tool-1', 10, 1_000, 'in_progress')
-        let latestPayload: DecryptedMessage[] = [keep, removed, stale]
+        const stalePayload: DecryptedMessage[] = [keep, removed, stale]
+        let latestPayload = stalePayload
         const api = createApi(async (_sessionId, query) => {
             if (query.afterAt !== undefined) {
                 return afterResponse([], {
@@ -3213,7 +3216,6 @@ describe('gap recovery', () => {
             // page comes back under the new one.
             return latestResponse(latestPayload, { epoch: latestPayload === stalePayload ? 1 : 2 })
         })
-        const stalePayload: DecryptedMessage[] = [keep, removed, stale]
 
         await syncTailMessages(api, id)
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
@@ -3591,7 +3593,7 @@ describe('gap recovery', () => {
         expect(state.isSyncingTail).toBe(false)
     })
 
-    it('leaves the window reset-marked when the recovery catch-up overflows the history budget', async () => {
+    it('reports a stalled continuation without discarding reading history or claiming recovery', async () => {
         const id = sessionId('gap-recovery-overflow')
         const cached = Array.from({ length: 600 }, (_, i) => (
             makeUserMessage({ id: `r${1 + i}`, seq: 1 + i, invokedAt: (1 + i) * 10, createdAt: (1 + i) * 10 })
@@ -3606,9 +3608,7 @@ describe('gap recovery', () => {
         let beforeCalls = 0
         const api = createApi(async (_sessionId, query) => {
             if (query.afterAt !== undefined) {
-                // The catch-up page overflows the 600-row history budget:
-                // merging 601-800 into the held 1-600 trims the newer rows
-                // away and marks the window for a reset.
+                // Repeat the continuation rather than acknowledging the last 300 rows.
                 return afterResponse(caughtUp, {
                     epoch: 1,
                     hasMore: true,
@@ -3648,30 +3648,14 @@ describe('gap recovery', () => {
             cached.map((message) => message.id)
         )
 
-        // The catch-up overflowed: history-mode trimming kept rows 1-600,
-        // dropped the caught-up 601-800, and marked the window for a reset.
-        // The recovery must NOT reconcile the latest page on top of that —
-        // rows 601-900 would sit between the two cursors, unreachable from
-        // either — and must not consume the recovery flags.
+        // This mock deliberately repeats the first continuation with hasMore.
         await recoverWindowAfterGapResume(api, id)
-
-        const overflowed = getMessageWindowState(id)
-        expect(overflowed.messages.map((message) => message.id)).toEqual(cached.map((message) => message.id))
-        expect(overflowed.requiresLatestReset).toBe(true)
-        expect(overflowed.pendingGapRecovery).toBe(true)
-        expect(overflowed.warning).toBeNull()
-
-        // The next sync takes the reset-marked authoritative replacement and
-        // closes the hole: the window becomes the fresh latest page and older
-        // paging resumes from its bound.
-        await syncTailMessages(api, id)
-
-        const replaced = getMessageWindowState(id)
-        expect(replaced.messages.map((message) => message.id)).toEqual(recoveryPage.map((message) => message.id))
-        expect(replaced.requiresLatestReset).toBe(false)
-        expect(replaced.pendingGapRecovery).toBe(false)
-        expect(replaced.oldestSeq).toBe(901)
-        expect(replaced.warning).toBeNull()
+        const stalled = getMessageWindowState(id)
+        expect(stalled.messages.map(row => row.id)).toEqual([...cached, ...caughtUp].map(row => row.id))
+        expect(stalled.requiresLatestReset).toBe(false)
+        expect(stalled.pendingGapRecovery).toBe(true)
+        expect(stalled.warning).toBe('Message tail cursor did not advance')
+        expect(latestCalls).toBe(1)
     })
 
     it('retries the row refresh on the next ordinary sync when the context request fails', async () => {
@@ -4051,7 +4035,12 @@ describe('cross-restart window persistence (IndexedDB + legacy migration)', () =
         const id = sessionId('idb-hydrate')
         await persistViaTailSync(id, 9)
         await vi.advanceTimersByTimeAsync(PERSIST_THROTTLE_MS + 50)
-        // Simulate cold reload by clearing in-memory bookkeeping while leaving IDB intact.
+        // A real cold reload has no in-memory rows. Merely resetting storage
+        // counters allowed a no-op hydration to pass this test.
+        const scope = getActiveOfflineCacheScope()
+        setActiveOfflineCacheScope('other-account')
+        expect(getMessageWindowState(id).messages).toEqual([])
+        setActiveOfflineCacheScope(scope)
         resetWindowStorageBookkeepingForTests()
         const hydrated = await hydrateMessageWindowFromIdb(id)
         expect(hydrated).toBe(true)

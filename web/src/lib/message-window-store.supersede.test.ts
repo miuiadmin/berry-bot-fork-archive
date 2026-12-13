@@ -300,7 +300,7 @@ describe('a tail sync that something supersedes', () => {
 })
 
 describe('a paging request that nothing is waiting for any more', () => {
-    it('is cut when a tail sync supersedes the older page, and the load ends as stopped without it', async () => {
+    it('survives an ordinary tail tick but a structural clear cancels both lanes', async () => {
         const id = sessionId('older-superseded')
         await landedWindow(id)
         const { api, signals } = heldLine()
@@ -309,12 +309,13 @@ describe('a paging request that nothing is waiting for any more', () => {
         await advance(0)
         expect(getMessageWindowState(id).isLoadingMore).toBe(true)
 
-        // A sync of the window's tail (the ticker's, or the one made on coming back to the page)
-        // spends the older page's generation: nothing of that page can be applied now.
         void syncTailMessages(api, id)
         await advance(0)
-
+        expect(signals[0]?.aborted).toBe(false)
+        expect(signals[1]?.aborted).toBe(false)
+        clearMessageWindow(id)
         expect(signals[0]?.aborted).toBe(true)
+        expect(signals[1]?.aborted).toBe(true)
         expect(await loading).toEqual({ kind: 'stopped', reason: 'invalidated' })
         expect(getMessageWindowState(id)).toMatchObject({ isLoadingMore: false, warning: null, loadFailed: false })
     })

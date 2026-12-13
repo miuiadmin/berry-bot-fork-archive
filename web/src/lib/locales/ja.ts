@@ -2349,10 +2349,11 @@ export default {
   // 一覧の表示設定とグループ操作
   'sessions.view.density': '一覧の見た目',
   'sessions.view.compactRows': 'コンパクト表示（小さいアイコン、プロジェクト行なし）',
-  'sessions.view.eagerLoadingGroup': 'データの更新頻度',
-  'sessions.view.eagerLoading': '先読み（一覧の自動更新 + セッションの先読み）',
+  'sessions.view.eagerLoadingGroup': 'チャット履歴の先読み',
+  'sessions.view.standardLoading': '標準',
+  'sessions.view.eagerLoading': '積極的',
   'sessions.view.showPresenceBadge': 'アバターにプレゼンスバッジを表示',
-  'sessions.view.baselineMode': 'ベースラインモード（全セッションを先読みし、どこでも即座に開く）',
+  'sessions.view.baselineMode': 'ベースライン',
   'sessions.view.activeOnly': '現在アクティブ',
   'sessions.view.working': '作業中のみ',
   'sessions.group.pin': 'グループを先頭に固定',
@@ -2413,8 +2414,11 @@ export default {
   // 設定：表示（一覧の見た目と先読み）
   'settings.display.compactRows.desc': 'アイコンを小さくして行間を詰め、プロジェクトの副題行を非表示にします',
   'settings.display.showPresenceBadge.desc': 'セッションアイコンの隅にプレゼンスバッジ（作業中/待機中/停止）を表示します',
-  'settings.display.eagerLoading.desc': 'セッション一覧を自動更新（アクティブ時は 5 秒 / アイドル時は 15 秒）し、上位セッションを先読みしてすぐに開けるようにします',
-  'settings.display.baselineMode.desc': '一覧の全セッションの詳細を先読みします。どこをクリックしても即座に開きますが、バックグラウンドのリクエストが増えます',
+  'settings.display.standardLoading.desc': 'セッションを開いたときにメッセージを読み込みます。他のチャットは先読みしません。',
+  'settings.display.eagerLoading.desc': '一覧を自動更新し、待機中に最大 5 件のセッションの最新メッセージを先読みします。最近開いたものやピン留めしたものを優先します。',
+  'settings.display.warmInventory': 'ローカルプレビュー：{count} 件、約 {size} MiB。開くときに再確認します。',
+  'settings.display.warmPaused': 'データ節約モードのため先読みを一時停止しています。',
+  'settings.display.baselineMode.desc': '一覧を更新し、未アーカイブのセッションの最新メッセージを順次先読みします（最大 50 件、合計 8 MiB）。通信量が増えます。保存済みの履歴がない場合は、サーバーに確認する間プレビューを表示します。',
   // ツールの読み上げ用タイトル
   'tool.semanticTitle.runCode': 'コードを実行',
   'tool.pluginManager.manage': 'プラグインを管理',

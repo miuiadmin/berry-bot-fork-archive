@@ -6,6 +6,7 @@ import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnect
 import {
     buildOfflineCacheScope,
     clearOfflineAuthHint,
+    clearOfflineScope,
     decodeJwtClaims,
     inferAuthSourceNamespace,
     isIndexedDbAvailable,
@@ -226,7 +227,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
                     nextTransientRetryAtRef.current = 0
                     tokenRef.current = null
                     if (activeScopeRef.current) {
-                        void clearOfflineAuthHint(activeScopeRef.current)
+                        void clearOfflineScope(activeScopeRef.current)
                     }
                     setSession(null)
                     setError(null)
@@ -240,7 +241,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
                     nextTransientRetryAtRef.current = 0
                     tokenRef.current = null
                     if (activeScopeRef.current) {
-                        void clearOfflineAuthHint(activeScopeRef.current)
+                        void clearOfflineScope(activeScopeRef.current)
                     } else if (isIndexedDbAvailable()) {
                         void resolveAuthHintScope(baseUrl, currentSource).then((scope) => clearOfflineAuthHint(scope))
                     }

@@ -92,6 +92,166 @@ describe('ApiClient prefetch: how long a page nobody took yet waits', () => {
         expect(listReads()).toBe(1)
     })
 
+    it('hands a low-priority in-flight warmup to a tap once; stopping background work cannot abort it', async () => {
+        const api = new ApiClient('token')
+        const background = new AbortController()
+        const page = body([row('w', 'warm')])
+        let land!: (v: Response) => void
+        fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { land = resolve }))
+        const warm = api.warmMessages('s', { limit: 20 }, 'v1', background.signal)
+        const same = api.warmMessages('s', { limit: 20 }, 'v1', background.signal)
+        api.prefetchMessages('s', { limit: 20 })
+        background.abort()
+        api.reconcileWarmMessages(new Map())
+        const open = api.getMessages('s', { limit: 20 })
+        expect(urls()).toEqual(['/api/sessions/s/messages?limit=20&minConversation=1&withRowHashes=1'])
+        expect(fetchMock.mock.calls[0]![1].priority).toBe('low')
+        expect(fetchMock.mock.calls[0]![1].signal.aborted).toBe(false)
+        land(json(page))
+        await Promise.all([warm, same])
+        expect(await open).toEqual(page)
+        await api.getMessages('s', { limit: 20 })
+        expect(urls()).toHaveLength(2)
+    })
+
+    it('cancels a speculative GET stalled before headers and retries exactly once with normal priority', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+            const api = new ApiClient('token')
+            fetchMock.mockImplementationOnce((_: string, options: RequestInit) => new Promise<Response>((_, reject) => {
+                options.signal!.addEventListener('abort', () => reject(options.signal!.reason))
+            }))
+            const warming = api.warmMessages('s', { limit: 20 }, 'v1', new AbortController().signal)
+            api.prefetchMessages('s', { limit: 20 })
+            const open = api.getMessages('s', { limit: 20 })
+            await vi.advanceTimersByTimeAsync(349)
+            expect(urls()).toHaveLength(1)
+            await vi.advanceTimersByTimeAsync(2)
+            expect(fetchMock.mock.calls[0]![1].signal.aborted).toBe(true)
+            expect(fetchMock.mock.calls[1]![1].priority).not.toBe('low')
+            expect(await open).toEqual(body([]))
+            await warming
+            expect(urls()).toHaveLength(2)
+        } finally { vi.useRealTimers() }
+    })
+
+    it('does not cancel a slow body if the speculative request has already received headers', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+            const api = new ApiClient('token')
+            let finish!: () => void
+            const stream = new ReadableStream({ start(c) {
+                finish = () => { c.enqueue(new TextEncoder().encode(JSON.stringify(body([])))); c.close() }
+            } })
+            fetchMock.mockResolvedValueOnce(new Response(stream))
+            const warming = api.warmMessages('s', { limit: 20 }, 'v1', new AbortController().signal)
+            api.prefetchMessages('s', { limit: 20 })
+            const open = api.getMessages('s', { limit: 20 })
+            await vi.advanceTimersByTimeAsync(1000)
+            expect(fetchMock.mock.calls[0]![1].signal.aborted).toBe(false)
+            finish()
+            expect(await open).toEqual(body([]))
+            await warming
+            expect(urls()).toHaveLength(1)
+        } finally { vi.useRealTimers() }
+    })
+
+    it('does not replace a tap that is already on the wire or give background data to a validation', async () => {
+        const api = new ApiClient('token')
+        const opts = { limit: 20 }
+        const signal = new AbortController().signal
+        api.prefetchMessages('s', opts)
+        await api.warmMessages('s', opts, 'v1', signal)
+        await api.getMessages('s', opts)
+        expect(urls()).toHaveLength(1)
+        await api.warmMessages('s', opts, 'v2', signal)
+        await api.getMessages('s', opts)
+        expect(urls()).toHaveLength(3)
+    })
+
+    it('reuses settled warm pages beyond the tap TTL, but rejects expired, oversized, outdated or foreign entries', async () => {
+        let token = 'A'
+        const api = new ApiClient(token, { getToken: () => token })
+        const opts = { limit: 20 }
+        const warm = () => api.warmMessages('s', opts, 'v1', new AbortController().signal)
+        const open = () => { api.prefetchMessages('s', opts); return api.getMessages('s', opts) }
+        await warm()
+        now += PREFETCHED_PAGE_TTL_MS + 1
+        await open()
+        expect(urls()).toHaveLength(1)
+        await warm()
+        now += 30_001
+        await open()
+        expect(urls()).toHaveLength(3)
+        await warm()
+        api.reconcileWarmMessages(new Map([['s', 'v2']]))
+        await open()
+        expect(urls()).toHaveLength(5)
+        await warm()
+        token = 'B'
+        await open()
+        expect(urls()).toHaveLength(7)
+        fetchMock.mockResolvedValueOnce(json(body([row('w', 'x'.repeat(600_000))])))
+        await warm()
+        expect((await open()).messages).toHaveLength(0)
+        expect(urls()).toHaveLength(9)
+    })
+
+    it('discards a warm response when SSE advances the summary after the tap but before delivery', async () => {
+        const api = new ApiClient('token')
+        const opts = { limit: 20 }
+        let current = true
+        let land!: (v: Response) => void
+        fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { land = resolve }))
+        const warm = api.warmMessages('s', opts, 'v1', new AbortController().signal, () => current)
+        api.prefetchMessages('s', opts)
+        api.prefetchMessages('s', opts)
+        const page = api.getMessages('s', opts)
+        expect(urls()).toHaveLength(1)
+        current = false
+        land(json(body([row('old', 'stale')])))
+        await warm
+        expect((await page).messages).toEqual([])
+        expect(urls()).toHaveLength(2)
+    })
+
+    it('does not extend the original warm deadline by promoting it just before expiry', async () => {
+        const api = new ApiClient('token')
+        const opts = { limit: 20 }
+        await api.warmMessages('s', opts, 'v1', new AbortController().signal)
+        now += 29_999
+        api.prefetchMessages('s', opts)
+        expect(urls()).toHaveLength(1)
+        now += 2
+        await api.getMessages('s', opts)
+        expect(urls()).toHaveLength(2)
+    })
+
+    it('bounds retained speculative pages without evicting an unrelated foreground tap', async () => {
+        const api = new ApiClient('token')
+        const opts = { limit: 20 }
+        api.prefetchMessages('active', opts)
+        for (let i = 0; i < 51; i++) await api.warmMessages(String(i), opts, 'v1', new AbortController().signal)
+        await api.getMessages('active', opts)
+        api.prefetchMessages('50', opts)
+        await api.getMessages('50', opts)
+        expect(urls()).toHaveLength(52)
+        api.prefetchMessages('0', opts)
+        await api.getMessages('0', opts)
+        expect(urls()).toHaveLength(53)
+    })
+
+    it('retries once on the foreground when its borrowed warmup fails', async () => {
+        const api = new ApiClient('token')
+        const opts = { limit: 20 }
+        fetchMock.mockResolvedValueOnce(new Response('not ready', { status: 503 }))
+        const warm = api.warmMessages('s', opts, 'v1', new AbortController().signal)
+        api.prefetchMessages('s', opts)
+        expect(await api.getMessages('s', opts)).toEqual(body([]))
+        await warm
+        expect(urls()).toHaveLength(2)
+    })
+
     it('waits the usual five seconds on a line that answers quickly', async () => {
         const api = new ApiClient('test-token')
         tap(api, 'session-1', Promise.resolve(json(body([row('a', 'a', 'aaaaaaaaaaaa')]))), json(body([], { rowHashes: [{ id: 'a', hash: 'aaaaaaaaaaaa' }] })))

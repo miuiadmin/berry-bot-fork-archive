@@ -8,6 +8,7 @@ import {
     fetchOlderMessages,
     getMessageWindowLoadStatus,
     getMessageWindowState,
+    getTimelineView,
     loadMessageContext,
     setMessageWindowTargetLock,
     retryTailSyncMessages,
@@ -109,7 +110,7 @@ export function useMessages(
             if (!sessionId) return () => {}
             return subscribeMessageWindow(sessionId, listener)
         }, [sessionId]),
-        useCallback(() => sessionId ? getMessageWindowState(sessionId) : EMPTY_STATE, [sessionId]),
+        useCallback(() => sessionId ? getTimelineView(sessionId) : EMPTY_STATE, [sessionId]),
         () => EMPTY_STATE
     )
     // Research prototype C (perf/exp-render-firstframe): activation no longer
@@ -341,7 +342,10 @@ export function useMessages(
         // layout effects. Keep search-target anchoring blocked until the
         // initial reconciliation promise has settled as well, so a persisted
         // historical window cannot be mistaken for the latest tail.
-        isSyncingTail: state.isSyncingTail
+        // A background after-page does not own an established reader. Keep
+        // cold activation, search and structural reset barriers exclusive.
+        isSyncingTail: (state.isSyncingTail && (state.viewMode !== 'history' || state.epoch === null
+            || state.requiresLatestReset || state.preferLatestOnActivation || !!options.skipInitialTailSync))
             // `requiresLatestReset` is expected while a retained history
             // window is being re-activated into tail mode. Once a search
             // context is applied it remains true as a marker for the next

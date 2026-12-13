@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { getActiveOfflineCacheScope, isIndexedDbAvailable, onOfflineScopeInvalidated } from '@/lib/offlineCache'
+import { listTimeline, warmScope } from '@/lib/timelineCache'
+import { useNetworkProfile } from '@/lib/networkProfile'
 import { useTranslation } from '@/lib/use-translation'
 import { getAppearanceOptions, useAppearance } from '@/hooks/useTheme'
 import { getColorThemeOptions, getColorThemePreview, useColorTheme, type ColorThemePreset } from '@/hooks/useColorTheme'
@@ -240,6 +243,43 @@ export default function SettingsDisplayPage() {
 }
 
 
+// Inventory, not a freshness claim. Read the compact index only while these
+// settings are on screen; do not activate any chat or read its message bodies.
+function WarmInventory() {
+    const { t } = useTranslation()
+    const profile = useNetworkProfile()
+    const [stats, setStats] = useState<{ count: number; size: string } | null>(null)
+    useEffect(() => {
+        if (!isIndexedDbAvailable()) return
+        let stopped = false
+        let revision = 0
+        const refresh = async () => {
+            if (document.hidden || stopped) return
+            const scope = getActiveOfflineCacheScope()
+            const current = ++revision
+            const entries = await listTimeline(warmScope(scope))
+            if (stopped || revision !== current || scope !== getActiveOfflineCacheScope()) return
+            const bytes = entries.reduce((sum, row) => sum + row.bytes, 0)
+            setStats({ count: entries.length, size: (bytes / 1024 / 1024).toFixed(2) })
+        }
+        const invalidate = onOfflineScopeInvalidated(() => { revision++; setStats(null) })
+        void refresh()
+        const timer = window.setInterval(refresh, 5000)
+        document.addEventListener('visibilitychange', refresh)
+        return () => {
+            stopped = true
+            invalidate()
+            window.clearInterval(timer)
+            document.removeEventListener('visibilitychange', refresh)
+        }
+    }, [])
+    if (!stats && profile !== 'save-data') return null
+    return <div className="px-3 pb-3 text-xs text-[var(--app-hint)]">
+        {stats && t('settings.display.warmInventory', { count: stats.count, size: stats.size })}
+        {profile === 'save-data' && <div>{t('settings.display.warmPaused')}</div>}
+    </div>
+}
+
 function SessionListViewToggles() {
     const { view, setView } = useSessionListView()
     const { t } = useTranslation()
@@ -258,18 +298,20 @@ function SessionListViewToggles() {
                 onChange={(checked) => setView({ showPresenceBadge: checked })}
             />
             <SmoothIndicatorsControl />
-            <SettingsSwitch
-                label={t('sessions.view.eagerLoading')}
-                description={t('settings.display.eagerLoading.desc')}
-                checked={view.eagerLoading}
-                onChange={(checked) => setView({ eagerLoading: checked })}
+            <SettingsChoiceGroup
+                label={t('sessions.view.eagerLoadingGroup')}
+                columns={3}
+                value={view.baselineMode ? 'baseline' : view.eagerLoading ? 'eager' : 'standard'}
+                description={view.baselineMode ? t('settings.display.baselineMode.desc')
+                    : view.eagerLoading ? t('settings.display.eagerLoading.desc') : t('settings.display.standardLoading.desc')}
+                options={[
+                    { value: 'standard', label: t('sessions.view.standardLoading') },
+                    { value: 'eager', label: t('sessions.view.eagerLoading') },
+                    { value: 'baseline', label: t('sessions.view.baselineMode') },
+                ]}
+                onChange={mode => setView({ eagerLoading: mode === 'eager', baselineMode: mode === 'baseline' })}
             />
-            <SettingsSwitch
-                label={t('sessions.view.baselineMode')}
-                description={t('settings.display.baselineMode.desc')}
-                checked={view.baselineMode}
-                onChange={(checked) => setView({ baselineMode: checked })}
-            />
+            {(view.baselineMode || view.eagerLoading) && <WarmInventory />}
         </>
     )
 }
