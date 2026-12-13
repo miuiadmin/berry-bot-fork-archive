@@ -157,34 +157,36 @@ class MessageWindowStoreTest {
 
     // ------------------------------------------------------------ tail sync --
 
-    @Test fun `native history retains 800 rows across SSE and preserves policy on clear`() = runTest {
+    @Test fun `native history retains reading timeline across SSE and preserves policy on clear`() = runTest {
         val initial = MessageWindowState(
             sessionId = "history", viewMode = MessageViewMode.History, epoch = 1,
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(800_000, 800),
+            verifiedThrough = MessagePosition(800_000, 800),
             messages = (1L..800L).map { agentRow("a-$it", it, it * 1000).asWindowMessage() },
         )
         val api = GatedMessagesApi()
         val store = MessageWindowStore("history", api, backgroundScope,
             initialState = initial, historyRetentionLimit = 800)
         store.ingestSseMessages(listOf(agentRow("new", 801, 801000).asWindowMessage()))
+        // Connected reading timeline retains both ends in rawState while projecting 800 rows to the reader.
         assertEquals(800, store.state.value.messages.size)
         assertEquals("a-1", store.state.value.messages.first().id)
-        assertTrue(store.state.value.requiresLatestReset)
-        val history = store.state.value
-        api.release(latestPage(listOf(agentRow("new", 801, 801000)), epoch = 1))
+        assertEquals(801, store.rawState.value.messages.size)
+        assertEquals(false, store.rawState.value.requiresLatestReset)
+        // Reconcile catches up incrementally from verifiedThrough (800).
+        api.release(afterPage(listOf(agentRow("new", 801, 801000)), epoch = 1, nextAfter = 801_000L to 801L, hasMore = false))
         store.reconcileQueuedState()
-        assertEquals(listOf<MessagesQuery>(MessagesQuery.Latest(limit = 200)), api.requests)
-        val validated = store.state.value
-        assertEquals(history.syncGeneration + 1, validated.syncGeneration)
-        assertEquals(history.messages, validated.messages)
-        assertEquals(history.oldestPosition, validated.oldestPosition)
-        assertEquals(history.newestPosition, validated.newestPosition)
-        assertEquals(history.hasMore, validated.hasMore)
-        assertEquals(history.historyVersion, validated.historyVersion)
-        assertTrue(validated.requiresLatestReset)
-        assertEquals(false, validated.isSyncingTail)
+        assertEquals(
+            listOf<MessagesQuery>(MessagesQuery.After(800_000, 800, null, null, 1, 200)),
+            api.requests,
+        )
+        assertEquals(MessagePosition(801_000, 801), store.rawState.value.verifiedThrough)
+        assertEquals(false, store.state.value.isSyncingTail)
         store.setViewMode(MessageViewMode.Tail)
-        assertEquals(400, store.state.value.messages.size)
-        assertNull(store.state.value.epoch)
+        assertEquals(800, store.state.value.messages.size)
+        assertEquals("new", store.state.value.messages.last().id)
+        assertEquals(1L, store.rawState.value.epoch)
         store.clear()
         assertEquals(800, store.state.value.historyRetentionLimit)
     }
@@ -524,7 +526,9 @@ class MessageWindowStoreTest {
     private fun warmRecoveryWindow(id: String, callStatus: String): MessageWindowState =
         MessageWindowState(
             sessionId = id, epoch = 1, hasMore = true,
-            oldestPosition = MessagePosition(1000, 1), newestPosition = MessagePosition(10_000, 10),
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(10_000, 10),
+            verifiedThrough = MessagePosition(10_000, 10),
             messages = (1L..9L).map { agentRow("r-$it", it, it * 1000).asWindowMessage() } +
                 toolCallRow("call-row", 10, 10_000, callStatus).asWindowMessage(),
         )
@@ -618,44 +622,28 @@ class MessageWindowStoreTest {
     }
 
     @Test
-    fun `recovery catch-up overflowing the history budget stays reset-marked`() = runTest {
+    fun `recovery catch-up in reading timeline retains both ends and reports stalled cursor`() = runTest {
         val cached = (1L..600L).map { agentRow("r-$it", it, it * 1000) }
         val caughtUp = (601L..800L).map { agentRow("r-$it", it, it * 1000) }
-        val recoveryPage = (901L..1100L).map { agentRow("r-$it", it, it * 1000) }
         val api = GatedMessagesApi()
         val store = MessageWindowStore("gap-overflow", api, backgroundScope, initialState = MessageWindowState(
             sessionId = "gap-overflow", viewMode = MessageViewMode.History, epoch = 1, hasMore = true,
-            oldestPosition = MessagePosition(1000, 1), newestPosition = MessagePosition(600_000, 600),
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(600_000, 600),
+            verifiedThrough = MessagePosition(600_000, 600),
             messages = cached.map { it.asWindowMessage() },
         ))
+        // First after advances to 800 with hasMore=true; second repeats 800 (stalled cursor).
         api.release(afterPage(caughtUp, epoch = 1, nextAfter = 800_000L to 800L, hasMore = true))
-        api.release(latestPage(recoveryPage, epoch = 1))
+        api.release(afterPage(caughtUp, epoch = 1, nextAfter = 800_000L to 800L, hasMore = true))
 
         store.recoverAfterGapResume()
 
-        // The catch-up page overflowed the 600-row history budget: the
-        // prepend trim kept rows 1-600, dropped the caught-up 601-800, and
-        // marked the window for a reset. The recovery must not reconcile the
-        // latest page on top — rows 601-900 would sit between the two
-        // cursors, unreachable from either — and must not consume the
-        // recovery flags.
-        val overflowed = store.state.value
-        assertEquals((1L..600L).map { "r-$it" }, overflowed.messages.map { it.id })
-        assertTrue(overflowed.requiresLatestReset)
-        assertTrue(overflowed.pendingGapRecovery)
-        assertNull(overflowed.warning)
-
-        // Returning to the tail view applies the authoritative replacement
-        // and closes the hole.
-        store.setViewMode(MessageViewMode.Tail)
-        store.syncTail()
-
-        val replaced = store.state.value
-        assertEquals((901L..1100L).map { "r-$it" }, replaced.messages.map { it.id })
-        assertEquals(false, replaced.requiresLatestReset)
-        assertEquals(false, replaced.pendingGapRecovery)
-        assertEquals(901L, replaced.oldestPosition!!.seq)
-        assertNull(replaced.warning)
+        val stalled = store.rawState.value
+        assertEquals((1L..800L).map { "r-$it" }, stalled.messages.map { it.id })
+        assertEquals(false, stalled.requiresLatestReset)
+        assertTrue(stalled.pendingGapRecovery)
+        assertEquals("Message tail cursor did not advance", stalled.warning)
     }
 
     @Test
@@ -664,7 +652,9 @@ class MessageWindowStoreTest {
         val api = GatedMessagesApi()
         val store = MessageWindowStore("gap-cursor", api, backgroundScope, initialState = MessageWindowState(
             sessionId = "gap-cursor", epoch = 1, hasMore = true,
-            oldestPosition = MessagePosition(1000, 1), newestPosition = MessagePosition(800_000, 800),
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(800_000, 800),
+            verifiedThrough = MessagePosition(800_000, 800),
             messages = held.map { it.asWindowMessage() },
         ))
         api.release(afterPage(emptyList(), epoch = 1, nextAfter = 800_000L to 800L, hasMore = false))
@@ -692,7 +682,9 @@ class MessageWindowStoreTest {
         val api = GatedMessagesApi()
         val store = MessageWindowStore("gap-sweep", api, backgroundScope, initialState = MessageWindowState(
             sessionId = "gap-sweep", epoch = 1, hasMore = true,
-            oldestPosition = MessagePosition(1000, 1), newestPosition = MessagePosition(10_000, 10),
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(10_000, 10),
+            verifiedThrough = MessagePosition(10_000, 10),
             messages = cachedTail.map { it.asWindowMessage() } + stale.asWindowMessage(),
         ))
         api.release(afterPage(missed, epoch = 1, nextAfter = 310_000L to 310L, hasMore = false))
@@ -728,7 +720,9 @@ class MessageWindowStoreTest {
         val api = GatedMessagesApi()
         val store = MessageWindowStore("gap-sweep-missing", api, backgroundScope, initialState = MessageWindowState(
             sessionId = "gap-sweep-missing", epoch = 1, hasMore = true,
-            oldestPosition = MessagePosition(1000, 1), newestPosition = MessagePosition(10_000, 10),
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(10_000, 10),
+            verifiedThrough = MessagePosition(10_000, 10),
             messages = cachedTail.map { it.asWindowMessage() } + stale.asWindowMessage(),
         ))
         api.release(afterPage(missed, epoch = 1, nextAfter = 310_000L to 310L, hasMore = false))
@@ -756,7 +750,9 @@ class MessageWindowStoreTest {
         val api = GatedMessagesApi()
         val store = MessageWindowStore("gap-sweep-retry", api, backgroundScope, initialState = MessageWindowState(
             sessionId = "gap-sweep-retry", epoch = 1, hasMore = true,
-            oldestPosition = MessagePosition(1000, 1), newestPosition = MessagePosition(10_000, 10),
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(10_000, 10),
+            verifiedThrough = MessagePosition(10_000, 10),
             messages = cachedTail.map { it.asWindowMessage() } + stale.asWindowMessage(),
         ))
         api.release(afterPage(missed, epoch = 1, nextAfter = 310_000L to 310L, hasMore = false))
@@ -854,6 +850,7 @@ class MessageWindowStoreTest {
             hasMore = false,
             oldestPosition = MessagePosition(1000, 1),
             newestPosition = MessagePosition(3000, 3),
+            verifiedThrough = MessagePosition(3000, 3),
             messages = listOf(cached1, cached2, cachedDeleted).map { it.asWindowMessage() },
         )
         val api = GatedMessagesApi()
@@ -960,6 +957,7 @@ class MessageWindowStoreTest {
             epoch = 1,
             oldestPosition = MessagePosition(1000, 1),
             newestPosition = MessagePosition(1000, 1),
+            verifiedThrough = MessagePosition(1000, 1),
             messages = listOf(agentRow("a-1", 1, 1000).asWindowMessage()),
         )
         val store = MessageWindowStore("cancel-test", api, backgroundScope, initialState = initial)

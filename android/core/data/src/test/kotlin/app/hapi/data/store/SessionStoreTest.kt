@@ -1066,4 +1066,66 @@ class SessionStoreTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `unobserveDetail keeps warm LRU detail for re-entry without driving background refetches`() = runStoreTest { store, server ->
+        server.enqueueJson("""{"session":${fullSessionJson(session("s1", updatedAt = 100))}}""")
+        store.loadSessionDetail("s1")
+        server.takeRequest()
+        assertEquals(100L, store.currentDetail("s1")?.updatedAt)
+
+        // Leaving the chat marks the detail unobserved while keeping it cached in RAM.
+        store.unobserveDetail("s1")
+        assertEquals(100L, store.currentDetail("s1")?.updatedAt)
+
+        // Live SSE patches still keep the warm closed detail up to date.
+        store.applySessionEvent(globalScope, sessionUpdatedEvent("s1", """{"updatedAt":250,"active":false}"""))
+        assertEquals(250L, store.currentDetail("s1")?.updatedAt)
+        assertEquals(false, store.currentDetail("s1")?.active)
+
+        // Unparseable payload on an unobserved detail evicts it instead of refetching /api/sessions/s1.
+        server.enqueueJson(sessionsResponseJson(summary("s1", updatedAt = 300)))
+        val requestsBefore = server.requestCount
+        store.applySessionEvent(globalScope, sessionUpdatedEvent("s1", """{"unknownKey":1}"""))
+        store.sessions.first { list -> list.any { it.updatedAt == 300L } }
+        assertNull(store.currentDetail("s1"))
+        val paths = (requestsBefore until server.requestCount).map { server.takeRequest().path }
+        assertTrue(paths.none { it?.startsWith("/api/sessions/s1") == true }, "closed detail must not trigger REST refetch: $paths")
+    }
+
+    @Test
+    fun `fullResync drops unobserved details and only refetches active ones`() = runStoreTest { store, server ->
+        server.enqueueJson("""{"session":${fullSessionJson(session("active-1", updatedAt = 100))}}""")
+        server.enqueueJson("""{"session":${fullSessionJson(session("closed-1", updatedAt = 100))}}""")
+        store.loadSessionDetail("active-1")
+        store.loadSessionDetail("closed-1")
+        store.unobserveDetail("closed-1")
+
+        // Drain initial requests.
+        repeat(2) { server.takeRequest() }
+
+        server.enqueueJson(sessionsResponseJson(summary("active-1", updatedAt = 500), summary("closed-1", updatedAt = 500)))
+        server.enqueueJson("""{"session":${fullSessionJson(session("active-1", updatedAt = 500))}}""")
+        store.fullResync()
+
+        assertEquals(500L, store.currentDetail("active-1")?.updatedAt)
+        assertNull(store.currentDetail("closed-1"))
+        val resyncPaths = listOf(server.takeRequest().path, server.takeRequest().path)
+        assertTrue(resyncPaths.none { it?.startsWith("/api/sessions/closed-1") == true }, "resync must skip closed details: $resyncPaths")
+    }
+
+    @Test
+    fun `unobserved detail cache is LRU bounded and never evicts active details`() = runStoreTest { store, server ->
+        server.enqueueJson("""{"session":${fullSessionJson(session("active-keep", updatedAt = 1))}}""")
+        store.loadSessionDetail("active-keep")
+        for (i in 1..28) {
+            server.enqueueJson("""{"session":${fullSessionJson(session("closed-$i", updatedAt = i.toLong()))}}""")
+            store.loadSessionDetail("closed-$i")
+            store.unobserveDetail("closed-$i")
+        }
+        assertNotNull(store.currentDetail("active-keep"))
+        assertNull(store.currentDetail("closed-1"))
+        assertNotNull(store.currentDetail("closed-28"))
+        assertEquals(24, store.details.value.size)
+    }
 }

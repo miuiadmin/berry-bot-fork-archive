@@ -65,6 +65,9 @@ internal fun MessageActionsRow(
     history: (@Composable () -> Unit)? = null,
     branch: (() -> Unit)? = null,
     share: (() -> Unit)? = null,
+    edit: (() -> Unit)? = null,
+    resend: (() -> Unit)? = null,
+    delete: (() -> Unit)? = null,
     info: (() -> Unit)? = null,
     timestamp: String? = null,
     afterEndMargin: Dp = 0.dp,
@@ -114,6 +117,30 @@ internal fun MessageActionsRow(
                 }
             }
         }
+        val editButton: @Composable () -> Unit = {
+            edit?.let { onClick ->
+                val editLabel = stringResource(R.string.chat_message_edit)
+                MessageActionButton(onClick = onClick, tag = "chat-message-edit", description = editLabel) {
+                    Icon(HapiIcons.Edit, contentDescription = null, tint = MaterialTheme.hapi.hint, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+        val resendButton: @Composable () -> Unit = {
+            resend?.let { onClick ->
+                val resendLabel = stringResource(R.string.chat_message_resend)
+                MessageActionButton(onClick = onClick, tag = "chat-message-resend", description = resendLabel) {
+                    Icon(HapiIcons.Refresh, contentDescription = null, tint = MaterialTheme.hapi.hint, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+        val deleteButton: @Composable () -> Unit = {
+            delete?.let { onClick ->
+                val deleteLabel = stringResource(R.string.chat_message_delete)
+                MessageActionButton(onClick = onClick, tag = "chat-message-delete", description = deleteLabel) {
+                    Icon(HapiIcons.Trash, contentDescription = null, tint = MaterialTheme.hapi.hint, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
         val infoButton: @Composable () -> Unit = {
             info?.let { onClick ->
                 MessageActionButton(onClick = onClick, tag = "chat-message-info", description = detailsLabel) {
@@ -136,19 +163,23 @@ internal fun MessageActionsRow(
             }
         }
         if (alignEnd) {
-            // A user message's row is the mirror image (web `align="end"`):
-            // the time (or pending status), share, fork/branch, copy last.
+            // A user message's row (right-aligned): time/status, share, branch, fork/rewind,
+            // delete, resend, edit, copy.
             if (sendStatus != null) sendStatus() else time()
             shareButton()
             branchButton()
             historyActions()
+            deleteButton()
+            resendButton()
+            editButton()
             copyButton()
         } else {
-            // An agent response's: copy, the fork/branch options, share, details, the time.
+            // An agent response's row: copy, fork/rewind, branch, share, delete, details, time.
             copyButton()
             historyActions()
             branchButton()
             shareButton()
+            deleteButton()
             infoButton()
             time()
         }

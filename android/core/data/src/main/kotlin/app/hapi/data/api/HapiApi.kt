@@ -2,6 +2,8 @@ package app.hapi.data.api
 
 import app.hapi.data.clock.HubClock
 import app.hapi.data.store.BotApi
+import app.hapi.data.store.WARM_BUDGET
+import app.hapi.data.store.WarmSessionCache
 import app.hapi.protocol.wire.BotDeletedResponse
 import app.hapi.protocol.wire.GeminiTokenResponse
 import app.hapi.protocol.wire.QwenTokenResponse
@@ -66,6 +68,8 @@ import app.hapi.protocol.wire.CodexMergeDuplicateSessionsResponse
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.CopilotModelsResponse
 import app.hapi.protocol.wire.CursorModelsResponse
+import app.hapi.protocol.wire.DeleteMessageRequest
+import app.hapi.protocol.wire.DeleteMessageResponse
 import app.hapi.protocol.wire.DeleteUploadRequest
 import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.DenyPermissionRequest
@@ -188,6 +192,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -199,6 +204,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
@@ -277,6 +283,8 @@ class HapiApi internal constructor(
      * answer observed against it. Null keeps this client's answers unsampled (tests).
      */
     private val hubClock: HubClock? = null,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val scopeTokenProvider: () -> String? = { null },
 ) : ChatSessionApi, SessionTasksApi, BotApi, ModelCatalogApi, VoiceApi {
     /** Public production entry point: cleartext hub origins are rejected. */
     constructor(
@@ -692,15 +700,370 @@ class HapiApi internal constructor(
         return request("GET", target.build(), tier = CallTimeoutTier.MESSAGES)
     }
 
-    /** [MessagesApi] seam over [getMessages] — the window store's transport. */
-    override suspend fun getMessages(sessionId: String, query: MessagesQuery): MessagesResponse = when (query) {
-        is MessagesQuery.Latest -> getMessages(
-            sessionId,
+    // ---------------------------------------- warm & tap prefetch handoff --
+
+    private data class PrefetchPageKey(
+        val sessionId: String,
+        val limit: Int,
+        val minConversation: Int?,
+        val previewMode: Boolean,
+    )
+
+    private enum class PrefetchKind { Tap, Warm }
+
+    private class PrefetchedPageEntry(
+        val key: PrefetchPageKey,
+        val kind: PrefetchKind,
+        val version: String?,
+        val startedAt: Long,
+        val expiresAt: Long,
+        val stillRelevant: () -> Boolean,
+        val scopeToken: String?,
+    ) {
+        @Volatile
+        var promoted: Boolean = kind == PrefetchKind.Tap
+
+        @Volatile
+        var headersReceived: Boolean = false
+
+        val headersSignal = CompletableDeferred<Unit>()
+        val result = CompletableDeferred<Result<MessagesResponse>>()
+
+        @Volatile
+        var call: Call? = null
+
+        fun cancelCall() {
+            call?.cancel()
+            if (!result.isCompleted) {
+                result.complete(Result.failure(CancellationException("Prefetched page cancelled")))
+            }
+        }
+    }
+
+    private val prefetchLock = Any()
+    private val prefetchedPages = LinkedHashMap<PrefetchPageKey, PrefetchedPageEntry>()
+
+    @Volatile
+    private var rttEwmaMs: Long = 0L
+
+    @Volatile
+    private var pageTimeEwmaMs: Long = 0L
+
+    /** Adaptive header-wait budget for promoted warm requests: `min(4000, max(350, 3*rtt, 2*pageTimeEwma))`. */
+    fun computeWarmHeaderWaitMs(): Long =
+        minOf(
+            WARM_HANDOFF_MAX_WAIT_MS,
+            maxOf(WARM_HANDOFF_MIN_WAIT_MS, 3L * rttEwmaMs, 2L * pageTimeEwmaMs),
+        )
+
+    /** Adaptive TTL for tap-started prefetched pages (5 s floor, 20 s cap). */
+    fun getPrefetchedPageTtlMs(): Long =
+        minOf(
+            PREFETCHED_PAGE_TTL_MAX_MS,
+            maxOf(PREFETCHED_PAGE_TTL_MS, 2L * pageTimeEwmaMs),
+        )
+
+    /**
+     * Speculative background warmup for [sessionId] (port of Web
+     * `ApiClient.warmMessages`).
+     *
+     * - Coalesces duplicate calls for the same `(sessionId, query, version)`.
+     * - Never replaces an active tap prefetch or already-promoted warm entry.
+     * - Bounded to [MAX_WARM_PAGES] (50) unpromoted warm entries without
+     *   evicting foreground tap entries.
+     * - Rejects responses exceeding [WARM_BUDGET.perWindowBytes] (1 MiB) or
+     *   whose [stillRelevant] predicate turned false before delivery.
+     * - Cancelling the background caller after [prefetchMessages] has promoted
+     *   the entry does NOT abort the in-flight HTTP call.
+     */
+    suspend fun warmMessages(
+        sessionId: String,
+        query: MessagesQuery.Latest,
+        version: String,
+        stillRelevant: () -> Boolean = { true },
+    ): MessagesResponse? {
+        val key = PrefetchPageKey(sessionId, query.limit, query.minConversation, query.previewMode)
+        val scopeToken = scopeTokenProvider()
+        val entry: PrefetchedPageEntry = synchronized(prefetchLock) {
+            pruneExpiredPrefetchesLocked()
+            val existing = prefetchedPages[key]
+            if (existing != null) {
+                val sameScope = existing.scopeToken == scopeToken
+                if (existing.kind == PrefetchKind.Tap || existing.promoted) {
+                    return null
+                }
+                if (sameScope && existing.version == version) {
+                    existing
+                } else {
+                    prefetchedPages.remove(key)
+                    existing.cancelCall()
+                    createAndStartPrefetchLocked(key, PrefetchKind.Warm, version, stillRelevant, scopeToken)
+                }
+            } else {
+                createAndStartPrefetchLocked(key, PrefetchKind.Warm, version, stillRelevant, scopeToken)
+            }
+        }
+        return try {
+            val outcome = entry.result.await()
+            outcome.getOrNull()?.takeIf { entry.stillRelevant() }
+        } catch (cancellation: CancellationException) {
+            synchronized(prefetchLock) {
+                // Once promoted to a foreground tap, stopping background work must not abort it.
+                if (!entry.promoted && prefetchedPages[key] === entry) {
+                    prefetchedPages.remove(key)
+                    entry.cancelCall()
+                }
+            }
+            throw cancellation
+        }
+    }
+
+    /**
+     * Reconcile unpromoted warm entries against the current session-list
+     * versions (port of Web `ApiClient.reconcileWarmMessages`): drops and
+     * cancels any unpromoted warm entry whose version moved on or vanished,
+     * leaving foreground tap and promoted entries untouched.
+     */
+    fun reconcileWarmMessages(activeVersions: Map<String, String>) {
+        synchronized(prefetchLock) {
+            pruneExpiredPrefetchesLocked()
+            val iterator = prefetchedPages.entries.iterator()
+            while (iterator.hasNext()) {
+                val (_, entry) = iterator.next()
+                if (entry.kind == PrefetchKind.Warm && !entry.promoted) {
+                    if (activeVersions[entry.key.sessionId] != entry.version) {
+                        iterator.remove()
+                        entry.cancelCall()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Foreground tap prefetch (port of Web `ApiClient.prefetchMessages`):
+     * promotes a fresh in-flight or settled warm entry into the foreground
+     * tap slot without extending its original 30 s warm deadline, or starts a
+     * new normal-priority foreground prefetch when none is reusable.
+     */
+    fun prefetchMessages(sessionId: String, query: MessagesQuery.Latest) {
+        val key = PrefetchPageKey(sessionId, query.limit, query.minConversation, query.previewMode)
+        val scopeToken = scopeTokenProvider()
+        synchronized(prefetchLock) {
+            pruneExpiredPrefetchesLocked()
+            val existing = prefetchedPages[key]
+            if (existing != null && existing.scopeToken == scopeToken) {
+                if (existing.kind == PrefetchKind.Warm) {
+                    // Promote in place without extending expiresAt.
+                    existing.promoted = true
+                    return
+                }
+                return
+            }
+            if (existing != null) {
+                prefetchedPages.remove(key)
+                existing.cancelCall()
+            }
+            createAndStartPrefetchLocked(key, PrefetchKind.Tap, version = null, stillRelevant = { true }, scopeToken = scopeToken)
+        }
+    }
+
+    /** Cancel and discard all cached prefetch/warm entries (e.g. on scope/account switch). */
+    fun clearPrefetchedMessages() {
+        synchronized(prefetchLock) {
+            val entries = prefetchedPages.values.toList()
+            prefetchedPages.clear()
+            entries.forEach { it.cancelCall() }
+        }
+    }
+
+    private fun pruneExpiredPrefetchesLocked() {
+        val now = clockMs()
+        val iterator = prefetchedPages.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, entry) = iterator.next()
+            if (now > entry.expiresAt) {
+                iterator.remove()
+                entry.cancelCall()
+            }
+        }
+    }
+
+    private fun evictWarmOverflowLocked() {
+        var unpromotedWarmCount = prefetchedPages.values.count { it.kind == PrefetchKind.Warm && !it.promoted }
+        if (unpromotedWarmCount < MAX_WARM_PAGES) return
+        val iterator = prefetchedPages.entries.iterator()
+        while (iterator.hasNext() && unpromotedWarmCount >= MAX_WARM_PAGES) {
+            val (_, candidate) = iterator.next()
+            if (candidate.kind == PrefetchKind.Warm && !candidate.promoted) {
+                iterator.remove()
+                candidate.cancelCall()
+                unpromotedWarmCount -= 1
+            }
+        }
+    }
+
+    private fun createAndStartPrefetchLocked(
+        key: PrefetchPageKey,
+        kind: PrefetchKind,
+        version: String?,
+        stillRelevant: () -> Boolean,
+        scopeToken: String?,
+    ): PrefetchedPageEntry {
+        if (kind == PrefetchKind.Warm) {
+            evictWarmOverflowLocked()
+        }
+        val now = clockMs()
+        val ttl = if (kind == PrefetchKind.Warm) WARM_PAGE_TTL_MS else getPrefetchedPageTtlMs()
+        val entry = PrefetchedPageEntry(
+            key = key,
+            kind = kind,
+            version = version,
+            startedAt = now,
+            expiresAt = now + ttl,
+            stillRelevant = stillRelevant,
+            scopeToken = scopeToken,
+        )
+        prefetchedPages[key] = entry
+        val target = buildLatestMessagesUrl(
+            sessionId = key.sessionId,
+            limit = key.limit,
+            minConversation = key.minConversation,
+            withRowHashes = true,
+            previewMode = key.previewMode,
+        )
+        val reqBuilder = Request.Builder().url(target).get()
+        if (kind == PrefetchKind.Warm) {
+            // Hint low priority to cooperative intermediaries/tests; ignored by older hubs.
+            reqBuilder.header("X-Hapi-Priority", "low")
+        }
+        val call = messagesClient.newCall(reqBuilder.build())
+        entry.call = call
+        call.enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                entry.headersReceived = true
+                entry.headersSignal.complete(Unit)
+                recordRttSample(maxOf(0L, clockMs() - entry.startedAt))
+                val decoded = runCatching {
+                    val text = response.use(::readResponseText)
+                    HapiJson.decodeFromString(MessagesResponse.serializer(), text)
+                }
+                recordPageTimeSample(maxOf(0L, clockMs() - entry.startedAt))
+                val page = decoded.getOrNull()
+                if (page != null && kind == PrefetchKind.Warm) {
+                    val bytes = WarmSessionCache.estimateWarmResponseBytes(page, WARM_BUDGET.perWindowBytes + 1L)
+                    if (bytes > WARM_BUDGET.perWindowBytes) {
+                        synchronized(prefetchLock) {
+                            if (prefetchedPages[key] === entry) prefetchedPages.remove(key)
+                        }
+                        entry.result.complete(Result.failure(IllegalStateException("Warm page exceeds 1 MiB budget")))
+                        return
+                    }
+                }
+                if (decoded.isFailure) {
+                    synchronized(prefetchLock) {
+                        if (prefetchedPages[key] === entry) prefetchedPages.remove(key)
+                    }
+                }
+                entry.result.complete(decoded)
+            }
+
+            override fun onFailure(call: Call, e: IOException) {
+                synchronized(prefetchLock) {
+                    if (prefetchedPages[key] === entry) prefetchedPages.remove(key)
+                }
+                entry.result.complete(Result.failure(e))
+            }
+        })
+        return entry
+    }
+
+    private fun recordRttSample(sampleMs: Long) {
+        val current = rttEwmaMs
+        rttEwmaMs = if (current == 0L) sampleMs else (current * 7L + sampleMs * 3L) / 10L
+    }
+
+    private fun recordPageTimeSample(sampleMs: Long) {
+        val current = pageTimeEwmaMs
+        pageTimeEwmaMs = if (current == 0L) sampleMs else (current * 7L + sampleMs * 3L) / 10L
+    }
+
+    private fun buildLatestMessagesUrl(
+        sessionId: String,
+        limit: Int,
+        minConversation: Int?,
+        withRowHashes: Boolean,
+        previewMode: Boolean,
+    ): HttpUrl = url("api", "sessions", sessionId, "messages").apply {
+        addQueryParameter("limit", limit.toString())
+        minConversation?.let { addQueryParameter("minConversation", it.toString()) }
+        if (withRowHashes) addQueryParameter("withRowHashes", "1")
+        if (previewMode) addQueryParameter("previewMode", "1")
+    }.build()
+
+    private suspend fun takePromotedOrTapLatest(
+        sessionId: String,
+        query: MessagesQuery.Latest,
+    ): MessagesResponse? {
+        val key = PrefetchPageKey(sessionId, query.limit, query.minConversation, query.previewMode)
+        val scopeToken = scopeTokenProvider()
+        val entry: PrefetchedPageEntry = synchronized(prefetchLock) {
+            pruneExpiredPrefetchesLocked()
+            val candidate = prefetchedPages.remove(key) ?: return null
+            if (candidate.kind == PrefetchKind.Warm && !candidate.promoted) {
+                // Direct getMessages must NEVER consume an unpromoted speculative warm entry.
+                candidate.cancelCall()
+                return null
+            }
+            if (candidate.scopeToken != scopeToken || clockMs() > candidate.expiresAt) {
+                candidate.cancelCall()
+                return null
+            }
+            candidate
+        }
+        if (entry.kind == PrefetchKind.Tap) {
+            return entry.result.await().getOrThrow()
+        }
+        // Promoted warm handoff: wait up to adaptive header-wait timeout while headers have not arrived.
+        if (!entry.headersReceived && !entry.result.isCompleted) {
+            val waitMs = computeWarmHeaderWaitMs()
+            withTimeoutOrNull(waitMs) { entry.headersSignal.await() }
+            if (!entry.headersReceived) {
+                entry.cancelCall()
+                return null
+            }
+        }
+        val outcome = entry.result.await()
+        val page = outcome.getOrNull() ?: return null
+        if (!entry.stillRelevant() || clockMs() > entry.expiresAt) {
+            return null
+        }
+        return page
+    }
+
+    private suspend fun fetchLatestMeasured(
+        sessionId: String,
+        query: MessagesQuery.Latest,
+    ): MessagesResponse {
+        val startedAt = clockMs()
+        val target = buildLatestMessagesUrl(
+            sessionId = sessionId,
             limit = query.limit,
             minConversation = query.minConversation,
             withRowHashes = true,
             previewMode = query.previewMode,
         )
+        val call = messagesClient.newCall(Request.Builder().url(target).get().build())
+        val text = call.awaitResponseTextWithHeaderSignal {
+            recordRttSample(maxOf(0L, clockMs() - startedAt))
+        }
+        recordPageTimeSample(maxOf(0L, clockMs() - startedAt))
+        return HapiJson.decodeFromString(MessagesResponse.serializer(), text)
+    }
+
+    /** [MessagesApi] seam over [getMessages] — the window store's transport. */
+    override suspend fun getMessages(sessionId: String, query: MessagesQuery): MessagesResponse = when (query) {
+        is MessagesQuery.Latest -> takePromotedOrTapLatest(sessionId, query) ?: fetchLatestMeasured(sessionId, query)
         is MessagesQuery.Manifest -> getMessages(
             sessionId,
             limit = query.limit,
@@ -816,6 +1179,18 @@ class HapiApi internal constructor(
     /** `POST /api/sessions/:id/messages/:messageId/deliver-now` — the row's "send now". */
     override suspend fun deliverQueuedMessageNow(sessionId: String, messageId: String): DeliverQueuedMessageNowResponse =
         request("POST", url("api", "sessions", sessionId, "messages", messageId, "deliver-now").build(), EMPTY_JSON)
+
+    /** `POST /api/sessions/:id/messages/:messageId/delete` — delete a message or turn. */
+    override suspend fun deleteMessage(
+        sessionId: String,
+        messageId: String,
+        request: DeleteMessageRequest,
+    ): DeleteMessageResponse =
+        request(
+            "POST",
+            url("api", "sessions", sessionId, "messages", messageId, "delete").build(),
+            request.toJsonBody(),
+        )
 
     /** The send, read: the hub's `cancelledBeforeArrival` says it took nothing in (web `cancelledBeforeArrival`). */
     override suspend fun postMessage(sessionId: String, message: SendMessageRequest): Boolean {
@@ -2559,6 +2934,24 @@ class HapiApi internal constructor(
         /** Base exponential backoff delay for transient chunk upload failures. */
         const val CHUNK_UPLOAD_RETRY_BASE_DELAY_MS: Long = 250L
 
+        /** Tap-initiated prefetched page TTL floor (5 s, matching web `PREFETCHED_PAGE_TTL_MS`). */
+        const val PREFETCHED_PAGE_TTL_MS: Long = 5_000L
+
+        /** Tap-initiated prefetched page TTL ceiling (20 s, matching web `PREFETCHED_PAGE_TTL_MAX_MS`). */
+        const val PREFETCHED_PAGE_TTL_MAX_MS: Long = 20_000L
+
+        /** Speculative warm page TTL (30 s, matching web `WARM_PAGE_TTL_MS`). */
+        const val WARM_PAGE_TTL_MS: Long = 30_000L
+
+        /** Max unpromoted speculative warm entries retained in memory (matching `WARM_BUDGET.perScope`). */
+        const val MAX_WARM_PAGES: Int = 50
+
+        /** Floor of adaptive header-wait timeout when promoting an in-flight warm request (350 ms). */
+        const val WARM_HANDOFF_MIN_WAIT_MS: Long = 350L
+
+        /** Ceiling of adaptive header-wait timeout when promoting an in-flight warm request (4 s). */
+        const val WARM_HANDOFF_MAX_WAIT_MS: Long = 4_000L
+
         /** Reusable `{}` body for POSTs whose zod schema is an empty object. */
         private val EMPTY_JSON: RequestBody = "{}".toRequestBody(JSON_MEDIA_TYPE)
     }
@@ -2627,10 +3020,15 @@ private fun readResponseText(response: Response): String {
 private class StatusText(val code: Int, val text: String)
 
 /** Keep the cancellation hook active during the blocking body read, not just until headers arrive. */
-private suspend fun Call.awaitResponseText(): String = suspendCancellableCoroutine { continuation ->
+private suspend fun Call.awaitResponseText(): String = awaitResponseTextWithHeaderSignal {}
+
+private suspend fun Call.awaitResponseTextWithHeaderSignal(
+    onHeadersReceived: () -> Unit,
+): String = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
+            onHeadersReceived()
             continuation.resumeWith(runCatching { response.use(::readResponseText) })
         }
 

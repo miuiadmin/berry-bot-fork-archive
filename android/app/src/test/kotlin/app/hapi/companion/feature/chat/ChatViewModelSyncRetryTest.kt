@@ -95,7 +95,9 @@ class ChatViewModelSyncRetryTest {
         assertEquals(before + 1, tailAsks(api), "the step went out once")
         assertFalse(h.viewModel.uiState.first { !it.tailLoadFailed }.tailLoadFailed, "the card goes with the failure")
 
-        advanceTimeBy(120_000L)
+        // Advance past the 2 s retry-ladder base (staying inside the 5 s v29.283 foreground
+        // reconcile beat) to confirm the retry ladder itself stopped after recovery.
+        advanceTimeBy(2_100L)
         runCurrent()
         assertEquals(before + 1, tailAsks(api), "and nothing more follows a load that came back")
         h.close()

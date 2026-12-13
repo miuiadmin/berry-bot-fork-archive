@@ -688,6 +688,8 @@ data class ChatUiState(
      * hosts and pre-detail states render no actions.
      */
     val historyGate: ChatHistoryGate = ChatHistoryGate(),
+    /** Underlying Hub + agent context message deletion supported for this session (DSH / Claude). */
+    val canDeleteMessages: Boolean = false,
     /**
      * Live "what is happening now" snapshot (goal, todos, subagents,
      * background terminals) or null when the session has none. Derived from
@@ -1178,6 +1180,12 @@ sealed interface ChatNotice {
     /** The hub could not confirm cancel because delivery is still busy (`cancelBusy`). */
     data object SendCancelBusy : ChatNotice
 
+    /** Underlying message deletion refused because the agent is currently responding. */
+    data object DeleteMessageBusy : ChatNotice
+
+    /** Underlying message deletion failed with [reason]. */
+    data class DeleteMessageFailed(val reason: String) : ChatNotice
+
     /** The hub has no such message yet; whether it was cancelled is checked again (`cancelPending`). */
     data object SendCancelPending : ChatNotice
 
@@ -1468,7 +1476,7 @@ internal fun abortRestoreVerdict(
  * Plain constructor — JVM tests drive it with fake stores and a scripted
  * transport; Navigation hosts it behind a lifecycle-aware holder.
  */
-class ChatViewModel(
+class ChatViewModel internal constructor(
     val sessionId: String,
     private val api: ChatSessionApi,
     private val sessionStore: SessionDetailStore,
@@ -1634,6 +1642,16 @@ class ChatViewModel(
      * launches. Null (tests, previews) reads as unfolded and writes nothing.
      */
     private val mentionPrefs: MentionPrefs? = null,
+    /**
+     * Hub-shared parsed Markdown LRU (falls back to a private instance in unit tests).
+     * Sharing across chat visits prevents a 1-frame raw-Markdown flash on re-entry.
+     */
+    internal val markdownCache: MarkdownRenderCache = MarkdownRenderCache(),
+    /**
+     * Hub-shared last-rendered [ChatUiState] LRU for synchronous Frame-0 seeding
+     * when re-entering a cached session (zero skeleton / header-ring flicker).
+     */
+    private val uiSnapshots: ChatUiSnapshotCache? = null,
     initialTarget: ChatOpenTarget? = null,
 ) {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -1738,7 +1756,8 @@ class ChatViewModel(
     private val router = SyncEventRouter(syncTargets)
     private val subscriptionKey = SseSubscriptionKey.Session(sessionId)
 
-    private val windowStore = MutableStateFlow<MessageWindowStore?>(null)
+    private val initialCachedWindow: MessageWindowStore? = messageWindows.peekSync(sessionId)
+    private val windowStore = MutableStateFlow(initialCachedWindow)
     private val detailReadFailure = MutableStateFlow<MessageReadFailure?>(null)
 
     private val mutableLocateTarget = MutableStateFlow<LocateTarget?>(
@@ -1844,6 +1863,27 @@ class ChatViewModel(
      * starts at 0 against an epoch clock and reads the same way.
      */
     private var lastFallbackPollAtMs: Long = now() - FALLBACK_IDLE_MIN_GAP_MS
+    private var lastWakeReconcileAtMs: Long? = null
+    @Volatile private var pendingFinishReconcile: Boolean = false
+    private var finishReconcileJob: Job? = null
+
+    private val mutableRecentlySentLocalIds = MutableStateFlow<Set<String>>(emptySet())
+    /** Freshly-sent optimistic localIds eligible for one-shot Telegram/iMessage fly-up entrance. */
+    val recentlySentLocalIds: StateFlow<Set<String>> = mutableRecentlySentLocalIds.asStateFlow()
+
+    private val mutableComposerFocusTick = MutableStateFlow(0)
+    /** Incremented when an action (such as Edit on a sent prompt) wants focus in the composer. */
+    val composerFocusTick: StateFlow<Int> = mutableComposerFocusTick.asStateFlow()
+
+    private val mutablePendingDelete = MutableStateFlow<PendingDeleteMessage?>(null)
+    /** Dry-run preview for underlying context-level message deletion awaiting user confirmation. */
+    internal val pendingDelete: StateFlow<PendingDeleteMessage?> = mutablePendingDelete.asStateFlow()
+
+    fun markSendAnimated(localId: String) {
+        if (localId in mutableRecentlySentLocalIds.value) {
+            mutableRecentlySentLocalIds.value = mutableRecentlySentLocalIds.value - localId
+        }
+    }
     private val mutableHistoryPaging = MutableStateFlow(ChatHistoryPagingState())
     val historyPaging: StateFlow<ChatHistoryPagingState> = mutableHistoryPaging.asStateFlow()
     private val mutableJumpToken = MutableStateFlow(0L)
@@ -2642,9 +2682,6 @@ class ChatViewModel(
             emit(ChatEvent.Notice(next))
         }
     }
-
-    // Read on demand by the row renderer in the thread and inspectors; never part of publication.
-    internal val markdownCache = MarkdownRenderCache()
 
     // Pipeline memo state — touched only inside the single uiState map stage.
     private val windowNormalization = ChatWindowNormalization()
@@ -4434,6 +4471,11 @@ class ChatViewModel(
         fallbackPollObserver = null
         // Its idle floor starts over with the next visit, as the open's own catch-up is not a poll.
         lastFallbackPollAtMs = now() - FALLBACK_IDLE_MIN_GAP_MS
+        lastWakeReconcileAtMs = null
+        pendingFinishReconcile = false
+        finishReconcileJob?.cancel()
+        finishReconcileJob = null
+        mutablePendingDelete.value = null
         // The Copilot / Kimi effort polls go with the chat's pipe (web unmounts its queries with the page).
         reasoningOptionsJob?.cancel()
         reasoningOptionsJob = null
@@ -4482,9 +4524,12 @@ class ChatViewModel(
         flushPendingDraft()
         flushAttachmentDraft()
         lastSeenStore.flush(sessionId)
-        windowStore.value?.flushSnapshotsAsync()
+        windowStore.value?.let { store ->
+            uiSnapshots?.put(sessionId, uiState.value, store.state.value)
+            store.flushSnapshotsAsync()
+        }
         sseEngine.unsubscribe(subscriptionKey)
-        sessionStore.releaseDetail(sessionId)
+        sessionStore.unobserveDetail(sessionId)
         scratchlist?.release(sessionId)
         // What was typed behind a send waits no longer for the agent to take the one before it:
         // nobody is here to see the order of it (web `releaseFront`). What is on its hands goes out.
@@ -4713,37 +4758,59 @@ class ChatViewModel(
      * own anchor (the rule [updateTailSyncAutoRetry] already follows).
      */
     private suspend fun fallbackPoll(store: MessageWindowStore) {
-        // Whether the last emission was the foreground: only a return to it is the edge that catches up
-        // (web's `visibilitychange`, `useSessionTailFallback.ts:85-103`). Opening the chat is not one — its
-        // own open already syncs the tail — and neither is a stream dropping.
+        // Aligned with Web `useSessionTailFallback.ts` (`f40b8b329`):
+        // SSE heartbeats only prove the pipe is open, not that this session missed zero
+        // messages or `thinking: false` patches. Run continuous foreground reconciliation
+        // regardless of SSE connectivity: 5 s while thinking / awaiting turn-end settle,
+        // 15 s while idle, plus 1 s coalesced wake catch-up on foreground return.
         var wasForeground = lifecycleForeground.value
-        combine(lifecycleForeground, sseStreamsConnected) { foreground, connected -> foreground to connected }
-            .collectLatest { (foreground, connected) ->
-                val resumed = foreground && !wasForeground
-                wasForeground = foreground
-                if (!foreground || connected) return@collectLatest
-                if (resumed) pollSyncOnFallback(store, catchUp = true)
-                while (true) {
-                    delay(FALLBACK_POLL_TICK_MS)
-                    pollSyncOnFallback(store, catchUp = false)
+        lifecycleForeground.collectLatest { foreground ->
+            val resumed = foreground && !wasForeground
+            wasForeground = foreground
+            if (!foreground) return@collectLatest
+            if (resumed) {
+                val at = now()
+                val lastWake = lastWakeReconcileAtMs
+                if (lastWake == null || at - lastWake >= WAKE_COALESCE_MS) {
+                    lastWakeReconcileAtMs = at
+                    pollSyncOnFallback(store, catchUp = true)
                 }
             }
+            while (true) {
+                delay(FALLBACK_POLL_TICK_MS)
+                pollSyncOnFallback(store, catchUp = false)
+            }
+        }
     }
 
     /**
-     * One fallback ask, when it is due: [catchUp] is the entering one (no idle floor, no clock stamp), a
-     * tick is the 10 s beat's (the 30 s floor applies to a session that is not thinking).
+     * One foreground reconciliation beat: [catchUp] is the foreground-return edge (no idle floor,
+     * no clock stamp); a periodic tick runs at 5 s while thinking or settling a turn finish
+     * ([pendingFinishReconcile]), and at most once per 15 s ([FALLBACK_IDLE_MIN_GAP_MS]) while idle.
      */
     private suspend fun pollSyncOnFallback(store: MessageWindowStore, catchUp: Boolean) {
         if (!started || locateTarget.value.messageAnchorId != null) return
         val window = store.state.value
-        if (window.isSyncingTail || window.loadFailed) return
+        if (store.isExclusiveTailSync || window.isSyncingTail || window.loadFailed) return
+        val needFinish = pendingFinishReconcile
+        val busy = currentSessionState().thinking || needFinish
         if (!catchUp) {
             val at = now()
-            if (!currentSessionState().thinking && at - lastFallbackPollAtMs < FALLBACK_IDLE_MIN_GAP_MS) return
+            if (!busy && at - lastFallbackPollAtMs < FALLBACK_IDLE_MIN_GAP_MS) return
             lastFallbackPollAtMs = at
         }
-        withContext(workerContext) { runCatching { store.syncTail(ensureAfterCurrent = true) } }
+        withContext(workerContext) {
+            if (needFinish) {
+                val recovered = runCatching { store.recoverAfterGapResume() }.isSuccess
+                if (recovered) pendingFinishReconcile = false
+            } else {
+                runCatching { store.syncTail(ensureAfterCurrent = true) }
+            }
+            // Also refresh detail on wake/busy ticks so a dropped `thinking: false` SSE patch heals.
+            if (catchUp || busy) {
+                runCatching { sessionStore.loadSessionDetail(sessionId) }
+            }
+        }
     }
 
     /** Explicit retry/continue. Ordinary paging is driven by viewport coverage. */
@@ -4814,7 +4881,7 @@ class ChatViewModel(
         // A target still being located owns the viewport: filling the window
         // under it would move the row it is about to anchor on.
         if (location.messageAnchorId != null && location !is LocateTarget.Applied) return
-        if (!window.hasMoreNewer || window.isSyncingTail || window.isLoadingMore || newerJob != null) return
+        if (!window.hasMoreNewer || store.isExclusiveTailSync || window.isLoadingMore || newerJob != null) return
         // The notice belongs to the page this ask re-issues (web clears
         // `pageLoadError` when the load starts).
         clearPageLoadError(ChatPageLoadError.Kind.NEWER)
@@ -4907,7 +4974,7 @@ class ChatViewModel(
         val location = locateTarget.value
         if (location.messageAnchorId != null && location !is LocateTarget.Applied) return
         if (!started || !transcriptVisible || mutableJumpingLatest.value || !historyDemand || !window.hasMore ||
-            window.isSyncingTail || window.isLoadingMore || olderJob != null ||
+            store.isExclusiveTailSync || window.isLoadingMore || olderJob != null ||
             mutableHistoryPaging.value.phase != ChatHistoryPagingState.Phase.Idle) return
         val request = mutableHistoryPaging.value.begin()
         mutableHistoryPaging.value = request
@@ -5627,6 +5694,7 @@ class ChatViewModel(
         // A send leaves this device (web `dispatchSend`): its row goes up at once, and its POST as
         // soon as it may go — behind another send if one is on its hands. The composer is free meanwhile.
         val localId = localIdGenerator()
+        mutableRecentlySentLocalIds.value = mutableRecentlySentLocalIds.value + localId
         val next = SendAttempt(
             localId = localId,
             request = SendMessageRequest(
@@ -6441,11 +6509,154 @@ class ChatViewModel(
         }
     }
 
-    /** Bumps [agentIdleEpoch] as the session is seen going idle (web `wasThinkingRef` logic). */
+    /**
+     * Copies a settled user message's text directly into the composer and focuses it
+     * for fast edit-and-send without manual copy/paste.
+     */
+    fun editSentMessage(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        setComposerText(trimmed)
+        mutableComposerFocusTick.value += 1
+    }
+
+    /**
+     * One-tap resends a settled user message as a fresh prompt through the standard
+     * optimistic send pipeline (getting the same fly-up animation & left spinner).
+     */
+    fun resendUserMessage(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || composerLocked() || importingShare.value) return
+        if (sendOutbox?.isFull() == true) {
+            notice(ChatNotice.SendOutboxFull(kept = true))
+            return
+        }
+        val localId = localIdGenerator()
+        mutableRecentlySentLocalIds.value = mutableRecentlySentLocalIds.value + localId
+        val next = SendAttempt(
+            localId = localId,
+            request = SendMessageRequest(
+                text = trimmed,
+                localId = localId,
+                attachments = null,
+                scheduledAt = null,
+                deliveryMode = "queue",
+            ),
+            createdAt = now(),
+            repeated = false,
+            live = currentSessionState().active,
+            fromComposer = false,
+            composerTouch = composerTouches.get(),
+            scheduleRevision = pendingScheduleRevision.get(),
+        )
+        leaving += 1
+        scope.launch {
+            try {
+                dispatchSend(awaitWindowStore(), next)
+            } finally {
+                leaving -= 1
+                queueTick.value += 1
+            }
+        }
+    }
+
+    /**
+     * Initiates underlying Hub + agent context deletion for [messageId]: runs a
+     * `dryRun = true` preview first so the user sees whether paired tool rows or
+     * a full turn reply will be removed together.
+     */
+    fun requestDeleteMessage(messageId: String) {
+        if (messageId.isBlank() || mutablePendingDelete.value != null) return
+        if (currentSessionState().thinking) {
+            notice(ChatNotice.DeleteMessageBusy)
+            return
+        }
+        scope.launch {
+            val store = awaitWindowStore()
+            val expectedEpoch = store.rawState.value.epoch
+            try {
+                val preview = withContext(workerContext) {
+                    api.deleteMessage(
+                        sessionId = sessionId,
+                        messageId = messageId,
+                        request = app.hapi.protocol.wire.DeleteMessageRequest(
+                            mode = "message",
+                            expectedEpoch = expectedEpoch,
+                            dryRun = true,
+                        ),
+                    )
+                }
+                mutablePendingDelete.value = PendingDeleteMessage(
+                    messageId = messageId,
+                    deletedCount = preview.deletedCount.coerceAtLeast(preview.deletedMessageIds.size.coerceAtLeast(1)),
+                    expandedReason = preview.expandedReason,
+                    expectedEpoch = expectedEpoch,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                notice(ChatNotice.DeleteMessageFailed(e.message ?: "unknown error"))
+            }
+        }
+    }
+
+    fun dismissDeleteMessage() {
+        val current = mutablePendingDelete.value ?: return
+        if (!current.pending) mutablePendingDelete.value = null
+    }
+
+    fun confirmDeleteMessage() {
+        val current = mutablePendingDelete.value ?: return
+        if (current.pending) return
+        mutablePendingDelete.value = current.copy(pending = true)
+        scope.launch {
+            val store = awaitWindowStore()
+            try {
+                withContext(workerContext) {
+                    api.deleteMessage(
+                        sessionId = sessionId,
+                        messageId = current.messageId,
+                        request = app.hapi.protocol.wire.DeleteMessageRequest(
+                            mode = "message",
+                            expectedEpoch = current.expectedEpoch,
+                            dryRun = false,
+                        ),
+                    )
+                }
+                mutablePendingDelete.value = null
+                uiSnapshots?.remove(sessionId)
+                withContext(workerContext) {
+                    runCatching { store.clear() }
+                    runCatching { store.syncTail(ensureAfterCurrent = true, allowingHistoryReset = true) }
+                    runCatching { sessionStore.loadSessionDetail(sessionId) }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                mutablePendingDelete.value = null
+                notice(ChatNotice.DeleteMessageFailed(e.message ?: "unknown error"))
+            }
+        }
+    }
+
+    /** Bumps [agentIdleEpoch] and schedules a 250 ms turn-end gap reconcile when `thinking` flips true → false. */
     private fun noteSessionThinking(thinking: Boolean?) {
         val previous = lastSeenThinking
         lastSeenThinking = thinking
-        if (previous == true && thinking == false) agentIdleEpoch.incrementAndGet()
+        if (previous == true && thinking == false) {
+            agentIdleEpoch.incrementAndGet()
+            pendingFinishReconcile = true
+            finishReconcileJob?.cancel()
+            finishReconcileJob = uiScope.launch {
+                delay(FINISH_SETTLE_MS)
+                val store = windowStore.value ?: return@launch
+                if (!started || !lifecycleForeground.value || locateTarget.value.messageAnchorId != null) return@launch
+                val recovered = withContext(workerContext) {
+                    runCatching { store.recoverAfterGapResume() }.isSuccess
+                }
+                if (recovered) pendingFinishReconcile = false
+            }
+        }
     }
 
     // ---------------------------------------------------------- the outbox --
@@ -10147,21 +10358,86 @@ class ChatViewModel(
 
     // ------------------------------------------------------------- pipeline --
 
-    private fun initialState() = ChatUiState(
-        sessionId = sessionId,
-        header = ChatHeaderUi(title = sessionId.take(8), active = false, thinking = false),
-        flavor = null,
-        basePath = null,
-        blocks = emptyList(),
-        permissionOverrides = emptyMap(),
-        hasMore = false,
-        isLoadingOlder = false,
-        isSyncingTail = true,
-        isInitialLoading = true,
-        loadFailed = false,
-        warning = null,
-        tailRevision = 0,
-    )
+    private fun initialState(): ChatUiState {
+        val detail = sessionStore.currentDetail(sessionId)
+        val summary = sessionStore.sessions.value.firstOrNull { it.id == sessionId }
+        val machines = machineStore.machines.value
+        val machineLabels = machineStore.machineLabels.value
+        val headerMeta = (headerMetadata as? StateFlow<SessionHeaderMetadata>)?.value ?: SessionHeaderMetadata()
+        val window = initialCachedWindow?.state?.value
+        val seedInputs = PipelineInputs(
+            window = window ?: MessageWindowState(sessionId),
+            detail = detail,
+            summary = summary,
+            machines = machines,
+            detailReadFailure = null,
+            dshHistoricalForkSuppressed = false,
+            permissionOverrides = emptyMap(),
+            cursorChatOnDisk = null,
+            historyActionPending = false,
+            headerMetadata = headerMeta,
+            translateInputByDefault = false,
+            conciseView = false,
+            toolCardDisplayMode = ToolCardDisplayMode.GROUPED,
+            codexExplorationCollapsed = false,
+            locateTarget = mutableLocateTarget.value,
+            machineLabels = machineLabels,
+        )
+        val header = if (detail != null || summary != null) {
+            buildHeader(seedInputs)
+        } else {
+            ChatHeaderUi(title = sessionId.take(8), active = false, thinking = false)
+        }
+        val flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor
+        val basePath = detail?.metadata?.path ?: summary?.metadata?.path
+        val bgTasks = detail?.backgroundTaskCount ?: summary?.backgroundTaskCount?.takeIf { it > 0 }
+        val fallbackStatus = buildSessionStatusData(
+            goal = null,
+            tasks = detail?.todos,
+            blocks = emptyList(),
+            messages = emptyList(),
+            backgroundTaskCount = bgTasks,
+        )
+        val cached = if (window != null && mutableLocateTarget.value == null) {
+            uiSnapshots?.get(sessionId, window)
+        } else null
+        if (cached != null) {
+            val knownBgZero = (detail?.backgroundTaskCount ?: summary?.backgroundTaskCount) == 0
+            val status = when {
+                cached.sessionStatus == null -> fallbackStatus
+                knownBgZero && cached.sessionStatus.goal == null &&
+                    cached.sessionStatus.tasks.isEmpty() && cached.sessionStatus.subagents.isEmpty() -> null
+                else -> cached.sessionStatus
+            }
+            return cached.copy(
+                header = header,
+                flavor = flavor,
+                basePath = basePath,
+                isSyncingTail = window!!.isSyncingTail,
+                sessionStatus = status,
+                readThroughRevision = window.readThroughRevision,
+                renderedReadState = SessionReadState.merge(detail?.readState, summary?.readState),
+            )
+        }
+        return ChatUiState(
+            sessionId = sessionId,
+            header = header,
+            flavor = flavor,
+            basePath = basePath,
+            blocks = emptyList(),
+            permissionOverrides = emptyMap(),
+            hasMore = window?.hasMore ?: false,
+            isLoadingOlder = false,
+            isSyncingTail = window?.isSyncingTail ?: true,
+            isInitialLoading = true,
+            loadFailed = false,
+            warning = null,
+            tailRevision = window?.tailRevision ?: 0,
+            sessionStatus = fallbackStatus,
+            readThroughRevision = window?.readThroughRevision,
+            renderedReadState = SessionReadState.merge(detail?.readState, summary?.readState),
+        )
+    }
 
     private fun findLocationBlock(
         messageId: String,
@@ -10236,7 +10512,8 @@ class ChatViewModel(
             tasks = inputs.detail?.todos,
             blocks = reduced.blocks,
             messages = normalized,
-            backgroundTaskCount = inputs.detail?.backgroundTaskCount,
+            backgroundTaskCount = inputs.detail?.backgroundTaskCount
+                ?: inputs.summary?.backgroundTaskCount?.takeIf { it > 0 },
         )
         // Team state is hub-owned session data, not derived from messages:
         // decode the stored element, hide the panel on any decode failure.
@@ -10311,7 +10588,7 @@ class ChatViewModel(
             sessionModel = inputs.detail?.model,
             flavor = flavor,
         )
-        return ChatUiState(
+        val built = ChatUiState(
             sessionId = sessionId,
             header = buildHeader(inputs),
             flavor = flavor,
@@ -10354,6 +10631,7 @@ class ChatViewModel(
             inactiveArchived = inputs.detail?.metadata?.lifecycleState == "archived",
             canEndProcess = buildCanEndProcess(inputs, normalization.visibleMessageCount),
             historyGate = buildHistoryGate(inputs, visibleBlocks),
+            canDeleteMessages = buildCanDeleteMessages(inputs),
             sessionStatus = sessionStatus,
             teamRoster = teamRoster,
             conversationOutline = outlineItems,
@@ -10363,6 +10641,8 @@ class ChatViewModel(
             readThroughRevision = window.readThroughRevision,
             renderedReadState = SessionReadState.merge(inputs.detail?.readState, inputs.summary?.readState),
         )
+        uiSnapshots?.put(sessionId, built, window)
+        return built
     }
 
     /**
@@ -10540,6 +10820,18 @@ class ChatViewModel(
         val stale = overrides.keys.filter { it !in pendingIds }
         if (stale.isEmpty()) return
         permissionOverrides.update { current -> current - stale.toSet() }
+    }
+
+    private fun buildCanDeleteMessages(inputs: PipelineInputs): Boolean {
+        val detail = inputs.detail
+        val metadata = detail?.metadata
+        val flavor = metadata?.flavor ?: inputs.summary?.metadata?.flavor
+        val capabilities = metadata?.capabilities?.conversationHistory
+        val supported = capabilities?.deleteMessage == true || flavor == "dsh" || flavor == "claude"
+        if (!supported) return false
+        if (detail != null && terminalControlled(detail)) return false
+        if (metadata?.conversationHistoryDiverged == true) return false
+        return true
     }
 
     private fun buildHeader(inputs: PipelineInputs): ChatHeaderUi {
@@ -10780,10 +11072,17 @@ class ChatViewModel(
          * `SESSION_TAIL_BUSY_TICK_MS`): on this beat, and polled within it only for a session that is
          * thinking — an idle one waits out [FALLBACK_IDLE_MIN_GAP_MS] (web `SESSION_TAIL_IDLE_MIN_GAP_MS`).
          */
-        const val FALLBACK_POLL_TICK_MS: Long = 10_000
+        /** Foreground reconcile tick while thinking / settling a turn (`SESSION_TAIL_BUSY_TICK_MS`, v29.283). */
+        const val FALLBACK_POLL_TICK_MS: Long = 5_000
 
-        /** The shortest gap between two fallback polls for a session that is not thinking (web `SESSION_TAIL_IDLE_MIN_GAP_MS`). */
-        const val FALLBACK_IDLE_MIN_GAP_MS: Long = 30_000
+        /** Minimum interval between idle foreground reconcile ticks (`SESSION_TAIL_IDLE_MIN_GAP_MS`, v29.283). */
+        const val FALLBACK_IDLE_MIN_GAP_MS: Long = 15_000
+
+        /** Coalesce window for foreground-return wake resyncs (`WAKE_COALESCE_MS`, v29.283). */
+        const val WAKE_COALESCE_MS: Long = 1_000
+
+        /** Settle delay after `thinking: true -> false` before forced gap recovery (`FINISH_SETTLE_MS`, v29.283). */
+        const val FINISH_SETTLE_MS: Long = 250
 
         /**
          * A failed tail sync's own backoff (web `TAIL_SYNC_RETRY_BASE_MS` doubling to `TAIL_SYNC_RETRY_MAX_MS`):

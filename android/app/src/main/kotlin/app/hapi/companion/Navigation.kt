@@ -387,6 +387,11 @@ fun HapiNavigation() {
         options: NavOptionsBuilder.() -> Unit = {},
     ) {
         if (graph.hubRegistry.activeHubUrl != source.hubUrl || graph.activeHubGraph.value !== source) return
+        if (target?.messageId == null) {
+            source.prefetchSessionTail(sessionId)
+        } else {
+            source.warmupCoordinator.noteTap(sessionId)
+        }
         navController.navigateHubChat(source.hubUrl, sessionId, target, options)
     }
 
@@ -861,6 +866,7 @@ fun HapiNavigation() {
                         graph.displayPrefs,
                         graph.sessionGroupCollapsePrefs,
                         graph.sessionGroupDisplayPrefs,
+                        graph.openChatSessionId,
                     )
                     val machines by listModel.machinesList.collectAsState()
                     HomeScreen(
@@ -1938,6 +1944,7 @@ fun HapiNavigation() {
             graph.displayPrefs,
             graph.sessionGroupCollapsePrefs,
             graph.sessionGroupDisplayPrefs,
+            graph.openChatSessionId,
         )
         val sidebarMachines by sidebarVm.machinesList.collectAsState()
         LaunchedEffect(sidebarVm, openChatId) {
@@ -2368,6 +2375,7 @@ private class SessionListViewModelHolder : ViewModel() {
         displayPrefs: DisplayPrefs,
         groupCollapsePrefs: SessionGroupCollapsePrefs,
         groupDisplayPrefs: SessionGroupDisplayPrefs,
+        selectedSessionIdFlow: kotlinx.coroutines.flow.Flow<String?> = kotlinx.coroutines.flow.flowOf(null),
     ): SessionListViewModel {
         model?.takeIf { graph === hubGraph }?.let { return it }
         prefetcher?.stop()
@@ -2382,8 +2390,27 @@ private class SessionListViewModelHolder : ViewModel() {
             sessionsFlow = hubGraph.sessionStore.sessions,
             displaySettingsFlow = displayPrefs.settings,
             networkProfileFlow = hubGraph.networkProfileMonitor.profile,
-            prefetchSession = hubGraph::prefetchSessionTailNow,
+            prefetchSession = { id ->
+                hubGraph.sessionStore.sessions.value.firstOrNull { it.id == id }
+                    ?.let { hubGraph.warmSessionPage(it) }
+            },
             scope = nextScope,
+            selectedSessionIdFlow = selectedSessionIdFlow,
+            warmupCoordinator = hubGraph.warmupCoordinator,
+            warmCache = hubGraph.warmSessionCache,
+            reconcileWarm = hubGraph.session.api::reconcileWarmMessages,
+            warmSession = { summary, version ->
+                hubGraph.warmSession(
+                    sessionId = summary.id,
+                    version = version,
+                    stillRelevant = {
+                        hubGraph.sessionStore.sessions.value.firstOrNull { it.id == summary.id }?.let { current ->
+                            current.metadata?.lifecycleState != "archived" &&
+                                app.hapi.data.store.sessionWarmVersion(current) == version
+                        } ?: false
+                    },
+                )
+            },
         )
         return SessionListViewModel(
             sessionStore = hubGraph.sessionStore,
@@ -2718,6 +2745,8 @@ private class ChatViewModelHolder(
         inSessionMatchCache = chatInSessionMatchCache,
         catalogEditor = catalogEditor,
         mentionPrefs = DataStoreMentionPrefs(appContext.hapiDataStore),
+        markdownCache = hubGraph.markdownCache,
+        uiSnapshots = hubGraph.chatUiSnapshots,
         initialTarget = initialTarget?.takeUnless { targetState?.get<Boolean>(CHAT_TARGET_CONSUMED) == true },
     )
 

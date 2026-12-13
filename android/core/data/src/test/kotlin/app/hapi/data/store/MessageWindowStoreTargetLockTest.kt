@@ -133,6 +133,7 @@ class MessageWindowStoreTargetLockTest {
                 hasMore = true,
                 oldestPosition = MessagePosition(1000, 1),
                 newestPosition = MessagePosition(800_000, 800),
+                verifiedThrough = MessagePosition(800_000, 800),
                 messages = (1L..800L).map { agentRow("a-$it", it, it * 1000).asWindowMessage() },
             ),
             historyRetentionLimit = 800,
@@ -149,7 +150,10 @@ class MessageWindowStoreTargetLockTest {
 
         store.setTargetLock(false, locatedMessageId = "a-500")
         store.activate()
-        assertEquals(VISIBLE_WINDOW_SIZE, store.state.value.messages.size)
+        // Verified reading timelines retain buffered history across tail view switch
+        // (web f40b8b329) while flagging preferLatestOnActivation for re-entry sync.
+        assertEquals(800, store.state.value.messages.size)
+        assertTrue(store.rawState.value.bufferedHistory)
         assertEquals(MessageViewMode.Tail, store.state.value.viewMode)
         assertTrue(store.state.value.preferLatestOnActivation)
         assertFalse(store.isTargetLocked)
@@ -191,6 +195,7 @@ class MessageWindowStoreTargetLockTest {
                 epoch = 1,
                 oldestPosition = MessagePosition(1000, 1),
                 newestPosition = MessagePosition(3000, 3),
+                verifiedThrough = MessagePosition(3000, 3),
                 messages = (1L..3L).map { agentRow("a-$it", it, it * 1000).asWindowMessage() },
             ),
         )

@@ -8,12 +8,20 @@ import androidx.compose.runtime.setValue
 /** Layout-only bookkeeping for the header and notice space above a positive-order transcript. */
 internal class TranscriptTopSpace {
     private var measuredHeightPx = 0
+    private var measuredViewportHeightPx = 0
     var pendingPx by mutableIntStateOf(0)
 
     fun measure(heightPx: Int, preserveReader: Boolean): Int {
         val delta = headerGrowthCompensation(measuredHeightPx, heightPx, followsTail = !preserveReader).toInt()
         measuredHeightPx = heightPx
         return delta
+    }
+
+    /** True when the transcript viewport shrank since the previous measure pass. */
+    fun measureViewportShrink(viewportHeightPx: Int): Boolean {
+        val previous = measuredViewportHeightPx
+        measuredViewportHeightPx = viewportHeightPx
+        return previous > 0 && viewportHeightPx > 0 && viewportHeightPx < previous
     }
 
     fun afterMeasure(delta: Int, before: LazyListLayoutInfo, after: LazyListLayoutInfo, atBottom: Boolean) {

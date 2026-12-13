@@ -179,8 +179,14 @@ interface SessionDetailStore : SessionListStore {
     /** `GET /api/sessions/:id` into the detail cache (chat open / resync). */
     suspend fun loadSessionDetail(sessionId: String): Session
 
-    /** Drops a detail nobody observes anymore (chat closed). */
+    /** Drops a detail explicitly (evicts from cache). */
     fun releaseDetail(sessionId: String)
+
+    /**
+     * Marks a session detail unobserved when leaving chat while keeping a
+     * bounded warm LRU entry for flicker-free re-entry.
+     */
+    fun unobserveDetail(sessionId: String) = Unit
 
     /**
      * Local optimistic patch of a cached detail (config switching, B-M3ab).
@@ -248,6 +254,9 @@ class SessionStore(
     val listRefreshState: StateFlow<SessionListRefreshState> = _listRefreshState.asStateFlow()
 
     private val _details = MutableStateFlow<Map<String, Session>>(emptyMap())
+    private val detailLock = Any()
+    /** Warm cached details whose screen closed; kept in LRU without driving background refetches. */
+    private val unobservedDetails = HashSet<String>()
 
     /** All cached details; per-id observation via [sessionDetail]. */
     val details: StateFlow<Map<String, Session>> = _details.asStateFlow()
@@ -272,16 +281,64 @@ class SessionStore(
     override fun currentDetail(sessionId: String): Session? = _details.value[sessionId]
 
     override suspend fun loadSessionDetail(sessionId: String): Session {
+        synchronized(detailLock) { unobservedDetails.remove(sessionId) }
         val session = api.getSession(sessionId).session
-        _details.update { current -> current + (sessionId to session.copy(
-            contentRevision = listOfNotNull(current[sessionId]?.contentRevision, session.contentRevision).maxOrNull(),
-            readState = SessionReadState.merge(current[sessionId]?.readState, session.readState),
-        )) }
+        putCachedDetail(sessionId, session)
         return _details.value[sessionId] ?: session
     }
 
     override fun releaseDetail(sessionId: String) {
+        synchronized(detailLock) { unobservedDetails.remove(sessionId) }
         _details.update { it - sessionId }
+    }
+
+    override fun unobserveDetail(sessionId: String) {
+        synchronized(detailLock) {
+            if (_details.value.containsKey(sessionId)) unobservedDetails.add(sessionId)
+        }
+        trimInactiveDetails()
+    }
+
+    private fun isDetailActive(sessionId: String): Boolean =
+        _details.value.containsKey(sessionId) && synchronized(detailLock) { sessionId !in unobservedDetails }
+
+    private fun putCachedDetail(sessionId: String, session: Session) {
+        _details.update { current ->
+            val merged = session.copy(
+                contentRevision = listOfNotNull(current[sessionId]?.contentRevision, session.contentRevision).maxOrNull(),
+                readState = SessionReadState.merge(current[sessionId]?.readState, session.readState),
+            )
+            // Re-insert so the most recently touched session sits at the tail of the LRU order.
+            val next = LinkedHashMap<String, Session>(current.size + 1)
+            for ((k, v) in current) {
+                if (k != sessionId) next[k] = v
+            }
+            next[sessionId] = merged
+            evictOverflowInactive(next)
+        }
+    }
+
+    private fun trimInactiveDetails() {
+        _details.update { current ->
+            if (current.size <= MAX_CACHED_DETAILS) return@update current
+            val next = LinkedHashMap(current)
+            evictOverflowInactive(next)
+        }
+    }
+
+    private fun evictOverflowInactive(map: LinkedHashMap<String, Session>): Map<String, Session> {
+        if (map.size <= MAX_CACHED_DETAILS) return map
+        synchronized(detailLock) {
+            val iter = map.keys.iterator()
+            while (map.size > MAX_CACHED_DETAILS && iter.hasNext()) {
+                val key = iter.next()
+                if (key in unobservedDetails) {
+                    iter.remove()
+                    unobservedDetails.remove(key)
+                }
+            }
+        }
+        return map
     }
 
     override fun updateDetailLocal(sessionId: String, transform: (Session) -> Session) {
@@ -352,6 +409,14 @@ class SessionStore(
 
     override suspend fun fullResync() {
         refresh()
+        val unobserved = synchronized(detailLock) { unobservedDetails.toSet().also { unobservedDetails.clear() } }
+        // Drop unobserved cached details across an SSE gap so closed chats never carry missed patches.
+        if (unobserved.isNotEmpty()) {
+            _details.update { current ->
+                val kept = current.filterKeys { it !in unobserved }
+                if (kept.size == current.size) current else kept
+            }
+        }
         for (sessionId in _details.value.keys.toList()) {
             try {
                 loadSessionDetail(sessionId)
@@ -368,6 +433,7 @@ class SessionStore(
             is SyncEvent.SessionAdded -> upsertOrPatch(event.sessionId, event.data)
             is SyncEvent.SessionUpdated -> upsertOrPatch(event.sessionId, event.data)
             is SyncEvent.SessionRemoved -> {
+                synchronized(detailLock) { unobservedDetails.remove(event.sessionId) }
                 _details.update { it - event.sessionId }
                 updateSummaries { list ->
                     val next = list.filter { it.id != event.sessionId }
@@ -401,8 +467,10 @@ class SessionStore(
             // Roll forward to server truth instead of restoring stale caches
             // (SSE may have moved other rows since the optimistic write).
             scheduleRefresh()
-            if (_details.value.containsKey(sessionId)) {
+            if (isDetailActive(sessionId)) {
                 scope.launch { runCatching { loadSessionDetail(sessionId) } }
+            } else {
+                releaseDetail(sessionId)
             }
             throw error
         }
@@ -546,8 +614,10 @@ class SessionStore(
      */
     private suspend fun rollForward(sessionId: String) {
         scheduleRefresh()
-        if (_details.value.containsKey(sessionId)) {
+        if (isDetailActive(sessionId)) {
             scope.launch { runCatching { loadSessionDetail(sessionId) } }
+        } else {
+            releaseDetail(sessionId)
         }
     }
 
@@ -631,12 +701,14 @@ class SessionStore(
         if (clearAttachedJobs) clearStaleAttachedJobs(sessionId)
         val removed = _sessions.value.firstOrNull { it.id == sessionId }
         val removedDetail = _details.value[sessionId]
+        val wasUnobserved = synchronized(detailLock) { unobservedDetails.remove(sessionId) }
         updateSummaries { list -> list.filter { it.id != sessionId } }
         _details.update { it - sessionId }
         try {
             api.deleteSession(sessionId)
         } catch (error: Exception) {
             // 409 while active (archive first) or plain failure: restore.
+            if (wasUnobserved) synchronized(detailLock) { unobservedDetails.add(sessionId) }
             if (removed != null) {
                 updateSummaries { list ->
                     if (list.any { it.id == sessionId }) list
@@ -745,10 +817,7 @@ class SessionStore(
         // parse, then the REST fallback.
         val full = parseFullSession(data)?.takeIf { it.id == sessionId }
         if (full != null) {
-            _details.update { current -> current + (sessionId to full.copy(
-                contentRevision = listOfNotNull(current[sessionId]?.contentRevision, full.contentRevision).maxOrNull(),
-                readState = SessionReadState.merge(current[sessionId]?.readState, full.readState),
-            )) }
+            putCachedDetail(sessionId, full)
             upsertSummary(full)
             return
         }
@@ -767,8 +836,9 @@ class SessionStore(
             }
             return
         }
-        // Absent or unparseable payload → REST fallback.
-        if (_details.value.containsKey(sessionId)) {
+        // Absent or unparseable payload → REST fallback only for active screens;
+        // drop inactive cached details instead of issuing background fetches.
+        if (isDetailActive(sessionId)) {
             scope.launch {
                 try {
                     loadSessionDetail(sessionId)
@@ -778,6 +848,8 @@ class SessionStore(
                     // Stale detail survives until the next successful sync.
                 }
             }
+        } else {
+            releaseDetail(sessionId)
         }
         scheduleRefresh()
     }
@@ -880,6 +952,9 @@ class SessionStore(
 
         /** `SESSION_LIFECYCLE_ARCHIVED` (`shared/src/sessionLifecycle.ts`). */
         const val LIFECYCLE_ARCHIVED: String = "archived"
+
+        /** Warm session details retained across chat exits to prevent re-entry layout jumps. */
+        const val MAX_CACHED_DETAILS: Int = 24
     }
 }
 

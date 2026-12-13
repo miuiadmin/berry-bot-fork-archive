@@ -199,6 +199,27 @@ class ChatTranscriptViewportTest {
         }
     }
 
+    @Test fun `tail stays pinned in the very same measure pass when a top panel appears`() {
+        mount()
+        compose.runOnIdle {
+            assertTrue(reading.followsTail)
+            assertFalse(list.canScrollForward)
+        }
+        val forwardSeenDuringShrink = mutableListOf<Boolean>()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { headerTall.value = true }
+        // Advance a single frame (layout + draw) BEFORE any async LaunchedEffect correction can run.
+        compose.mainClock.advanceTimeByFrame()
+        forwardSeenDuringShrink += list.canScrollForward
+        val lastItem = list.layoutInfo.visibleItemsInfo.lastOrNull()
+        assertEquals("m-30", lastItem?.key, "Bottom row must stay visible on the very first shrink frame")
+        assertFalse(forwardSeenDuringShrink.any { it }, "Tail must never drop below viewport on shrink: $forwardSeenDuringShrink")
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertFalse(list.canScrollForward)
+        latest().assertDoesNotExist()
+    }
+
     private fun mount() {
         compose.setContent {
             HapiTheme(dynamicColor = false) {

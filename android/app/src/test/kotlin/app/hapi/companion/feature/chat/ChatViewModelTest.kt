@@ -927,17 +927,24 @@ class ChatViewModelTest {
         runCurrent()
         assertEquals(1, h.api.queries.value.filterIsInstance<MessagesQuery.Before>().size)
 
-        // Tail sync poisons the older generation, then finishes while the
-        // slower HTTP response still owns the coordinator's olderJob.
+        // An authoritative epoch reset tail sync poisons the older generation, then finishes
+        // while the slower HTTP response still owns the coordinator's olderJob.
         val store = h.messageWindows.open(SESSION_ID)
-        store.syncTail(ensureAfterCurrent = true)
+        // First response signals epoch reset to the `after` query; second serves the follow-up `latest`.
+        val resetLatest = MessagesResponse(
+            listOf(agentMessage("new", 10, 10_000, "new")),
+            page("latest", true, nextBeforeAt = 10_000, nextBeforeSeq = 10).copy(epoch = 2, reset = true),
+        )
+        h.api.tailResponses += resetLatest
+        h.api.tailResponses += resetLatest
+        h.api.beforePage = MessagesResponse(
+            listOf(agentMessage("fresh", 8, 8_000, "fresh")),
+            page("before", false, nextBeforeAt = 8_000, nextBeforeSeq = 8).copy(epoch = 2),
+        )
+        store.syncTail(ensureAfterCurrent = true, allowingHistoryReset = true)
         runCurrent()
         assertEquals(false, store.state.value.isSyncingTail)
         assertEquals(ChatHistoryPagingState.Phase.Loading, h.viewModel.historyPaging.value.phase)
-        h.api.beforePage = MessagesResponse(
-            listOf(agentMessage("fresh", 8, 8_000, "fresh")),
-            page("before", false, nextBeforeAt = 8_000, nextBeforeSeq = 8),
-        )
         h.api.beforeGate = null
         gate.complete(Unit)
         runCurrent()

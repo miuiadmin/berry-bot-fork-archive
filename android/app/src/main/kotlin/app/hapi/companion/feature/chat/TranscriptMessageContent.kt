@@ -1,19 +1,33 @@
 package app.hapi.companion.feature.chat
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.R
 import app.hapi.companion.feature.chat.blocks.HistoryActionsRow
 import app.hapi.companion.feature.chat.blocks.UserTextBlockView
 import app.hapi.companion.feature.chat.blocks.isSystemNote
 import app.hapi.companion.feature.chat.blocks.rememberUserTextPresentation
 import app.hapi.companion.feature.chat.share.ShareTurnSelection
+import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.ChatBlock
 import app.hapi.protocol.chat.CliOutputBlock
@@ -69,6 +83,7 @@ internal fun TranscriptMessageContent(
                 userBlock,
                 userPresentation,
                 bubbleModifier = target?.modifier ?: Modifier,
+                externalFailedFooter = true,
             )
         } else {
             ChatBlockCard(
@@ -92,7 +107,13 @@ internal fun TranscriptMessageContent(
             else -> null
         }
         val blockKey = block.threadKey
-        val historyGate = LocalChatInteractions.current?.historyGate
+        val interactions = LocalChatInteractions.current
+        val historyGate = interactions?.historyGate
+        val isFailedUser = userBlock != null && userBlock.status == "failed"
+        if (isFailedUser && userBlock != null) {
+            FailedUserMessageFooter(userBlock, interactions)
+            return@Column
+        }
         val hasHistory = historyGate != null &&
             !messageHistoryActions(historyRole, localId, blockKey, historyGate).isEmpty
         // Stack share-turn: an anchored turn can be shared
@@ -133,11 +154,6 @@ internal fun TranscriptMessageContent(
         )
         if (showsRow) {
             val messageAnchorId = blockKey.takeIf { it.isNotBlank() && localId == null }
-            // P6s: the branch entry only where the hub could
-            // actually cut — a taken message (`invokedAt`), a
-            // point to name it by, and the history gate's
-            // message-level fork. Anything else is a button
-            // whose only outcome is a refusal.
             val branchAction = if (
                 onBranchMessage != null && canBranchAtMessage(
                     role = historyRole,
@@ -151,6 +167,31 @@ internal fun TranscriptMessageContent(
             } else {
                 null
             }
+            val settledPromptText = userText?.takeIf { isUserRow && !systemNote && it.isNotBlank() && userBlock?.status != "sending" }
+            val editAction = settledPromptText?.let { text ->
+                interactions?.editSentMessage?.let { fn -> { fn(text) } }
+            }
+            val resendAction = settledPromptText?.let { text ->
+                interactions?.resendUserMessage?.let { fn -> { fn(text) } }
+            }
+            val deleteTargetId = (block as? ChatBlock)?.let { raw ->
+                val rawId = raw.id.substringBefore(':')
+                rawId.takeIf {
+                    it.isNotBlank() &&
+                        it != localId &&
+                        (raw.invokedAt != null || !isUserRow)
+                }
+            }
+            val deleteAction = if (
+                !systemNote &&
+                deleteTargetId != null &&
+                interactions?.canDeleteMessages == true &&
+                interactions.requestDeleteMessage != null
+            ) {
+                { interactions.requestDeleteMessage.invoke(deleteTargetId) }
+            } else {
+                null
+            }
             MessageActionsRow(
                 alignEnd = isUserRow,
                 copyText = userText,
@@ -158,10 +199,83 @@ internal fun TranscriptMessageContent(
                 history = { HistoryActionsRow(role = historyRole, localId = localId, blockKey = blockKey) },
                 branch = branchAction,
                 share = onShareTurn?.takeIf { shareable }?.let { share -> { share(block) } },
+                edit = editAction,
+                resend = resendAction,
+                delete = deleteAction,
                 info = footer?.detailsBlock?.let { details -> onShowMessageInfo?.let { show -> { show(details) } } },
                 timestamp = (footer?.timestamp ?: userTime)?.let { rememberMessageTimestamp(it) },
                 afterEndMargin = endMarginOf(block),
             )
+        }
+    }
+}
+
+/**
+ * Failure reason + quick Edit/Dismiss rendered inline on the footer line underneath
+ * a failed user bubble (the red iMessage '!' retry button sits to the left of the bubble).
+ */
+@Composable
+private fun FailedUserMessageFooter(
+    block: UserTextBlock,
+    interactions: ChatInteractions?,
+) {
+    val localId = block.localId
+    val awaitingCancel = localId != null &&
+        localId in interactions?.sendAwaitingCancel?.collectAsState()?.value.orEmpty()
+    val failures = interactions?.sendFailures?.collectAsState()?.value.orEmpty()
+    val resumeFailure = localId?.let { interactions?.sendResumeFailures?.collectAsState()?.value?.get(it) }
+    val awaitingWords = stringResource(R.string.send_awaiting_cancel)
+    val resumeWords = resumeFailure?.let { stringResource(it.message) }
+    val reason = when {
+        awaitingCancel -> awaitingWords
+        !resumeWords.isNullOrBlank() -> resumeWords
+        localId != null && !failures[localId].isNullOrBlank() -> failures[localId]!!
+        else -> stringResource(R.string.send_status_failed)
+    }
+    val canEdit = localId != null && block.attachments.isNullOrEmpty() && !awaitingCancel
+    Row(
+        modifier = Modifier
+            .padding(top = 4.dp)
+            .testTag("chat-response-actions"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = reason,
+            style = sendLineStyle,
+            color = HapiPalette.red500,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .testTag("chat-failed-reason"),
+        )
+        if (interactions != null && localId != null) {
+            MessageActionButton(
+                onClick = { interactions.editFailedMessage(localId) },
+                tag = "pending-row-edit",
+                description = stringResource(R.string.pending_action_edit),
+                enabled = canEdit,
+            ) {
+                Icon(
+                    HapiIcons.QueueEdit,
+                    contentDescription = null,
+                    tint = MaterialTheme.hapiTokens.hint,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            MessageActionButton(
+                onClick = { interactions.dropFailedMessage(localId) },
+                tag = "pending-row-cancel",
+                description = stringResource(R.string.send_action_dismiss_failed),
+            ) {
+                Icon(
+                    HapiIcons.QueueCross,
+                    contentDescription = null,
+                    tint = HapiPalette.red500,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }

@@ -5,8 +5,21 @@ import app.hapi.companion.feature.chat.trace.PromptDrawObservation
 import app.hapi.companion.feature.chat.trace.PromptDrawPhase
 import app.hapi.companion.feature.chat.trace.PromptDrawRoute
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import app.hapi.companion.ui.components.rememberReducedMotion
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -208,8 +221,18 @@ fun UserTextBlockView(
     bubbleModifier: Modifier = Modifier,
     translationEnabled: Boolean = false,
     hasConversationBranch: Boolean = false,
+    isSending: Boolean? = null,
+    animateEntrance: Boolean = false,
+    externalFailedFooter: Boolean = false,
 ) = UserTextBlockView(
-    block, rememberUserTextPresentation(block, translationEnabled, hasConversationBranch), modifier, sendLine, bubbleModifier,
+    block,
+    rememberUserTextPresentation(block, translationEnabled, hasConversationBranch),
+    modifier,
+    sendLine,
+    bubbleModifier,
+    isSending = isSending,
+    animateEntrance = animateEntrance,
+    externalFailedFooter = externalFailedFooter,
 )
 
 @Composable
@@ -219,6 +242,9 @@ internal fun UserTextBlockView(
     modifier: Modifier = Modifier,
     sendLine: (@Composable () -> Unit)? = null,
     bubbleModifier: Modifier = Modifier,
+    isSending: Boolean? = null,
+    animateEntrance: Boolean = false,
+    externalFailedFooter: Boolean = false,
 ) {
     val interactions = LocalChatInteractions.current
     val pendingFull = interactions?.isBlockTextPendingFull?.invoke(block.id) == true
@@ -233,18 +259,110 @@ internal fun UserTextBlockView(
     }
     val recorder = LocalPromptDrawRecorder.current
     val localId = block.localId
+    val effectiveSending = isSending ?: (block.status == "sending")
     val observation = if (recorder != null && localId != null) {
         val phase = when {
             block.status == "failed" -> PromptDrawPhase.Failed
-            sendLine != null || block.status == "sending" -> PromptDrawPhase.Pending
+            sendLine != null || effectiveSending -> PromptDrawPhase.Pending
             else -> PromptDrawPhase.Settled
         }
         remember(recorder, localId, phase, presentation.text) {
             recorder.observe(localId, phase, expectsBody = presentation.text.isNotEmpty())
         }
     } else null
-    // Measure the 92% cap without subcomposing a separate tree for every user row.
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+
+    // One-shot Telegram / iMessage spring fly-up for newly-sent prompts only.
+    val recentlySent = interactions?.recentlySentLocalIds?.collectAsState()?.value.orEmpty()
+    val shouldFlyIn = localId != null && (animateEntrance || localId in recentlySent)
+    val reducedMotion = rememberReducedMotion()
+    val flyProgress = remember(localId) { Animatable(if (shouldFlyIn) 0f else 1f) }
+    LaunchedEffect(localId, shouldFlyIn) {
+        if (shouldFlyIn && flyProgress.value < 1f) {
+            if (reducedMotion) {
+                flyProgress.animateTo(1f, animationSpec = tween(durationMillis = 150))
+            } else {
+                flyProgress.animateTo(
+                    1f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+                )
+            }
+            if (localId != null) interactions?.markSendAnimated?.invoke(localId)
+        }
+    }
+    val density = LocalDensity.current
+    val flyModifier = if (flyProgress.value < 1f) {
+        val p = flyProgress.value.coerceIn(0f, 1.05f)
+        val risePx = with(density) { 44.dp.toPx() }
+        Modifier.graphicsLayer {
+            translationY = if (reducedMotion) 0f else (1f - p) * risePx
+            val s = if (reducedMotion) 1f else 0.92f + 0.08f * p
+            scaleX = s
+            scaleY = s
+            transformOrigin = TransformOrigin(1f, 1f)
+            alpha = (p * 1.4f).coerceIn(0f, 1f)
+        }
+    } else Modifier
+
+    val showLeftSpinner = sendLine == null && effectiveSending
+    val showLeftFailedRetry = sendLine == null && externalFailedFooter && block.status == "failed"
+    val showInlineFailedLine = sendLine == null && !externalFailedFooter && block.status == "failed"
+    val awaitingCancel = localId != null &&
+        localId in interactions?.sendAwaitingCancel?.collectAsState()?.value.orEmpty()
+
+    // Right-aligned row: left delivery indicator (spinner / iMessage red '!') + pure bubble.
+    Row(
+        modifier = modifier.fillMaxWidth().then(flyModifier),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedVisibility(
+            visible = showLeftSpinner,
+            enter = fadeIn(animationSpec = tween(140)),
+            exit = fadeOut(animationSpec = tween(180)),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(14.dp)
+                    .testTag("send-spinner"),
+                strokeWidth = 1.6.dp,
+                color = MaterialTheme.hapiTokens.hint,
+            )
+        }
+        if (showLeftFailedRetry && localId != null) {
+            val retryLabel = stringResource(R.string.chat_retry_send)
+            Box(
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        enabled = !awaitingCancel && interactions != null,
+                        role = Role.Button,
+                        onClick = { interactions?.retryFailedMessage?.invoke(localId) },
+                    )
+                    .semantics {
+                        contentDescription = retryLabel
+                    }
+                    .testTag("chat-failed-retry"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (awaitingCancel) HapiPalette.red500.copy(alpha = 0.45f) else HapiPalette.red500),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "!",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                    )
+                }
+            }
+        }
         val tokens = MaterialTheme.hapiTokens
         Surface(
             color = LocalChatSurfaceColors.current.userMessage ?: tokens.chatUserSurfaceBg,
@@ -253,7 +371,7 @@ internal fun UserTextBlockView(
             modifier = Modifier.promptWidthCap().then(bubbleModifier).testTag("chat-user-bubble")
                 .then(observation?.bubbleModifier() ?: Modifier),
         ) {
-            if (sendLine != null || block.status == "failed") {
+            if (sendLine != null || showInlineFailedLine) {
                 SendBubble(
                     body = { BubbleBody(block, presentation, observation) },
                     line = { if (sendLine != null) sendLine() else FailedSendLine(block) },

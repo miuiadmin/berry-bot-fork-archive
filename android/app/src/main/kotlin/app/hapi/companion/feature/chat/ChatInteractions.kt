@@ -31,6 +31,18 @@ data class ChatInteractions(
     val requestForkCurrent: () -> Unit = {},
     val requestForkAtMessage: (messageLocalId: String) -> Unit = {},
     val requestRewind: (messageLocalId: String) -> Unit = {},
+    /** True when this session supports underlying Hub + agent context deletion (DSH / Claude). */
+    val canDeleteMessages: Boolean = false,
+    /** Copies a settled user prompt straight back into the composer for quick editing. */
+    val editSentMessage: ((text: String) -> Unit)? = null,
+    /** One-tap resends a settled user prompt with the standard send flow. */
+    val resendUserMessage: ((text: String) -> Unit)? = null,
+    /** Requests underlying Hub + agent context deletion for a message row (dry-run preview then confirm). */
+    val requestDeleteMessage: ((messageId: String) -> Unit)? = null,
+    /** Freshly-sent optimistic localIds eligible for the one-shot Telegram/iMessage fly-up entrance. */
+    val recentlySentLocalIds: StateFlow<Set<String>>? = null,
+    /** Marks [localId]'s fly-up animation complete so scrolling/recomposition never replays it. */
+    val markSendAnimated: (localId: String) -> Unit = {},
     /** ✕ on a send that failed: its row goes (web `dismiss` of a failed row). */
     val dropFailedMessage: (localId: String) -> Unit = {},
     /** ✎ on a send that failed: its text goes back to an empty composer, and its row goes. */

@@ -16,6 +16,8 @@ const val HISTORY_WINDOW_SIZE: Int = 600
 const val OLDER_LOAD_WINDOW_SIZE: Int = 800
 const val AGENT_RUN_WINDOW_SIZE: Int = 800
 const val PAGE_SIZE: Int = 200
+/** Maximum sequential `after` catch-up pages before falling back to a latest snapshot (`X3-4`). */
+const val MAX_CATCH_UP_PAGES: Int = 3
 /** Request size for a genuinely cold latest page, prioritizing first paint. */
 const val INITIAL_PAGE_SIZE: Int = 20
 
@@ -121,6 +123,20 @@ sealed interface MessageContextLoadResult {
 }
 
 /**
+ * Detached reading interval spilled out of the live timeline when buffered
+ * history exceeds [MAX_BUFFERED_BYTES] while the reader is scrolled away from
+ * the tail (web `PinnedHistory`). Subsequent HTTP/SSE writes and persistence
+ * continue targeting the independent live tail; the reader can page both
+ * directions over the evicted middle or stitch back into the verified tail.
+ */
+data class PinnedHistory(
+    val rows: List<WindowMessage>,
+    val before: MessagePosition?,
+    val after: MessagePosition?,
+    val hasMore: Boolean,
+)
+
+/**
  * The full window state. Field-for-field port of the web `InternalState`
  * (public `MessageWindowState` + internal cursor/generation fields), with the
  * two `(at, seq)` half-pairs folded into nullable [MessagePosition]s — the web
@@ -164,8 +180,21 @@ data class MessageWindowState(
     val tailRevision: Long = 0,
     /** Next `before` request position (web `oldestPositionAt/Seq`). */
     val oldestPosition: MessagePosition? = null,
-    /** Next `after` request position (web `newestPositionAt/Seq`). */
+    /** Next `after` request position / observed head (web `newestPositionAt/Seq`). */
     val newestPosition: MessagePosition? = null,
+    /**
+     * Upper edge of contiguous server-verified coverage (web `verifiedThrough`).
+     * Only paged HTTP responses (`latest` / `after`) advance this cursor; live
+     * SSE rows advance [newestPosition] only so a missed interval is never
+     * silently certified.
+     */
+    val verifiedThrough: MessagePosition? = null,
+    /** Detached reading slice when buffered history spills past [MAX_BUFFERED_BYTES]. */
+    val pinned: PinnedHistory? = null,
+    /** First visible row id in the reading-slice projection (visit-scoped, never persisted). */
+    val readingStartId: String? = null,
+    /** True when the window retains buffered history across tail/history view switches. */
+    val bufferedHistory: Boolean = false,
     /**
      * Newest row actually loaded by a context jump
      * (`MessageWindowStore.loadMessageContext`). [newestPosition] keeps the
@@ -199,8 +228,8 @@ data class MessageWindowState(
 
 /**
  * Snapshot shape persisted per session (web `PersistedMessageWindowState`,
- * storage key `hapi:message-window:v2:`): messages + cursors + epoch only —
- * transient flags and counters never survive a restart.
+ * storage key `hapi:message-window:v3:`): messages + cursors + verified cursor
+ * + epoch only — transient flags and counters never survive a restart.
  */
 @Serializable
 data class PersistedMessageWindow(
@@ -211,4 +240,7 @@ data class PersistedMessageWindow(
     val newestPositionAt: Long? = null,
     val newestPositionSeq: Long? = null,
     val epoch: Long? = null,
+    val verifiedThroughAt: Long? = null,
+    val verifiedThroughSeq: Long? = null,
+    val bufferedHistory: Boolean = false,
 )

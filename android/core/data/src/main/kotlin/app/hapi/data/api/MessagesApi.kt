@@ -1,5 +1,7 @@
 package app.hapi.data.api
 
+import app.hapi.protocol.wire.DeleteMessageRequest
+import app.hapi.protocol.wire.DeleteMessageResponse
 import app.hapi.protocol.wire.MessageContextResponse
 import app.hapi.protocol.wire.MessagesResponse
 import app.hapi.protocol.wire.QueuedStateResponse
@@ -108,4 +110,15 @@ interface MessagesApi {
         query: String,
         limit: Int = 500,
     ): SessionContentMatchesResponse = throw UnsupportedOperationException("searchSessionContentMatches not wired")
+
+    /**
+     * `POST /api/sessions/:id/messages/:messageId/delete` — deletes a message
+     * or turn from the session transcript and native store. Defaults to
+     * [UnsupportedOperationException] so existing test fakes stay compatible.
+     */
+    suspend fun deleteMessage(
+        sessionId: String,
+        messageId: String,
+        request: DeleteMessageRequest = DeleteMessageRequest(),
+    ): DeleteMessageResponse = throw UnsupportedOperationException("deleteMessage not wired")
 }

@@ -636,6 +636,7 @@ internal fun ChatTranscript(
     // per applied window: `historyVersion` moves as each page lands, and the
     // stamp is what keeps a layout frame from asking twice for the same one.
     var forwardRequestedAt by remember(state.sessionId) { mutableLongStateOf(-1L) }
+    var forwardRequestedAtMs by remember(state.sessionId) { mutableLongStateOf(0L) }
 
     // ------------------------------------------- P6s: pull, inner scroll, scrollbar --
     // The pull past the top: how far the finger has taken it, which decides
@@ -840,8 +841,16 @@ internal fun ChatTranscript(
         snapshotFlow { measuredForwardDemand() }.filterNotNull().collect { demand ->
             // A state change can happen between the snapshot and dispatch. Do not
             // turn a stale measured index into an anchor in the replacement window.
-            if (demand.historyVersion == forwardRequestedAt || demand != measuredForwardDemand()) return@collect
+            val nowMs = System.currentTimeMillis()
+            if (!forwardPageRequestAllowed(
+                    historyVersion = demand.historyVersion,
+                    lastVersion = forwardRequestedAt.takeIf { it >= 0L },
+                    lastRequestedAtMs = forwardRequestedAtMs,
+                    nowMs = nowMs,
+                ) || demand != measuredForwardDemand()
+            ) return@collect
             forwardRequestedAt = demand.historyVersion
+            forwardRequestedAtMs = nowMs
             requestNewerPage(demand.anchorId)
         }
     }
@@ -1063,9 +1072,26 @@ internal fun ChatTranscript(
                 val messagesVersion = state.messagesVersion
                 val tailStatus = showTailStatus
                 val headerPx = currentHeaderHeightPx()
+                val viewportHeightPx = if (constraints.hasBoundedHeight) constraints.maxHeight else 0
                 val topDelta = Snapshot.withoutReadObservation {
                     topSpace.measure(headerPx, preserveReader = firstViewportReady && !followsTail &&
                         !locatingNow && !correctingTarget && pastContentStart())
+                }
+                val viewportShrank = Snapshot.withoutReadObservation {
+                    topSpace.measureViewportShrink(viewportHeightPx)
+                }
+                // A notice/status panel (or taller composer) shrinking the viewport while
+                // the reader is pinned to the live tail must keep the bottom anchored in
+                // this same measure pass — otherwise LazyColumn paints 1-2 frames shifted
+                // down (clipping the bottom row) before TailLayout asynchronously snaps back.
+                if (viewportShrank && firstViewportReady && followsTail && !locatingNow &&
+                    !correctingTarget && !state.hasMoreNewer && !isDragged &&
+                    !listState.isScrollInProgress && !innerScrollGuard.paused && lastItemIndex > 0 &&
+                    Snapshot.withoutReadObservation { !listState.canScrollForward }
+                ) {
+                    Snapshot.withoutReadObservation {
+                        listState.requestScrollToItem(lastItemIndex, Int.MAX_VALUE)
+                    }
                 }
                 val beforeResize = if (topDelta != 0) Snapshot.withoutReadObservation { listState.layoutInfo } else null
                 val placeable = measurable.measure(constraints)
@@ -1269,6 +1295,8 @@ private fun TranscriptWaitingRow(
                 modifier = Modifier.testTag("chat-waiting-row"),
                 translationEnabled = header.translateInput,
                 hasConversationBranch = header.hasConversationBranch,
+                isSending = waiting.phase == SendPhase.Sending,
+                animateEntrance = waiting.arrived,
             )
             MessageActionsRow(alignEnd = true, sendStatus = { WaitingMessageStatus(waiting, onOpenActions) })
         }
@@ -1455,22 +1483,26 @@ private fun TranscriptScrollBar(listState: LazyListState, modifier: Modifier = M
     )
 }
 
-/** Web `PendingUserMessage`: words and the actions affordance share the settled message's footer. */
+/**
+ * Footer row below an in-flight/queued user bubble. Routine in-flight sending
+ * shows only the quiet spinner to the LEFT of the bubble (no "Sending" text
+ * clutter underneath) while keeping the reserved 20dp action row height so
+ * settlement never shifts the bubble vertically.
+ */
 @Composable
 private fun WaitingMessageStatus(waiting: ThreadWaitingRow, onOpenActions: (() -> Unit)?) {
-    // The phase already says what the web's status key says — including the
-    // three unsettled wordings, and "outcome unknown" for a row that must be
-    // resolved (its clock keeps the settled look, as on the web).
-    val status = stringResource(waiting.phase.label)
     val ink = sendLineInk(SendLineSurface.Panel)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f, fill = false).testTag("chat-waiting-status"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SendStatusIcon(waiting.phase, ink)
-            Text(text = status, style = sendLineStyle, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (waiting.phase != SendPhase.Sending) {
+            val status = stringResource(waiting.phase.label)
+            Row(
+                Modifier.weight(1f, fill = false).testTag("chat-waiting-status"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SendStatusIcon(waiting.phase, ink)
+                Text(text = status, style = sendLineStyle, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (onOpenActions != null) {
             MessageActionButton(
@@ -1480,6 +1512,9 @@ private fun WaitingMessageStatus(waiting: ThreadWaitingRow, onOpenActions: (() -
             ) {
                 Icon(HapiIcons.MoreHorizontal, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
             }
+        } else if (waiting.phase == SendPhase.Sending) {
+            // Preserve the exact right-edge alignment & 20dp row footprint during handoff.
+            Box(Modifier.size(1.dp))
         }
     }
 }

@@ -946,7 +946,7 @@ internal fun ChatScreen(
     }
 
     val showSessionSummaryInChat by viewModel.showSessionSummaryInChat.collectAsState()
-    val interactions = remember(state.flavor, state.permissionOverrides, codexPlanActions, state.historyGate, showSessionSummaryInChat, viewModel) {
+    val interactions = remember(state.flavor, state.permissionOverrides, codexPlanActions, state.historyGate, state.canDeleteMessages, showSessionSummaryInChat, viewModel) {
         ChatInteractions(
             flavor = state.flavor,
             permissionOverrides = state.permissionOverrides,
@@ -959,6 +959,12 @@ internal fun ChatScreen(
             requestForkCurrent = viewModel::requestForkCurrent,
             requestForkAtMessage = viewModel::requestForkAtMessage,
             requestRewind = viewModel::requestRewind,
+            canDeleteMessages = state.canDeleteMessages && !state.header.thinking && !state.historyGate.actionPending,
+            editSentMessage = viewModel::editSentMessage,
+            resendUserMessage = viewModel::resendUserMessage,
+            requestDeleteMessage = viewModel::requestDeleteMessage,
+            recentlySentLocalIds = viewModel.recentlySentLocalIds,
+            markSendAnimated = viewModel::markSendAnimated,
             dropFailedMessage = viewModel::dropFailedMessage,
             editFailedMessage = viewModel::editFailedMessage,
             sendFailures = viewModel.sendFailures,
@@ -1905,6 +1911,14 @@ internal fun ChatScreen(
             onConfirm = viewModel::confirmRewindFallback,
             onDismiss = viewModel::dismissRewindFallback,
             refusal = conversationHistory.refusal,
+        )
+    }
+    val pendingDelete by viewModel.pendingDelete.collectAsState()
+    pendingDelete?.let { deleteState ->
+        DeleteMessageConfirmDialog(
+            state = deleteState,
+            onConfirm = viewModel::confirmDeleteMessage,
+            onDismiss = viewModel::dismissDeleteMessage,
         )
     }
     messageInfoBlock?.let { infoBlock ->
@@ -3397,6 +3411,10 @@ internal fun chatNoticeToast(context: Context, notice: ChatNotice): HapiToastWor
         ChatNotice.SendCancelled -> says(R.string.chat_notice_send_cancelled)
         ChatNotice.SendCancelledUnconfirmed -> says(R.string.chat_notice_send_cancelled_unconfirmed)
         ChatNotice.SendCancelBusy -> says(R.string.chat_notice_send_cancel_busy)
+        ChatNotice.DeleteMessageBusy -> says(R.string.chat_delete_busy)
+        is ChatNotice.DeleteMessageFailed -> HapiToastWords(
+            title = context.getString(R.string.chat_delete_failed, notice.reason),
+        )
         ChatNotice.SendCancelPending -> says(R.string.chat_notice_send_cancel_pending)
         ChatNotice.SendCancelNotReached -> says(R.string.chat_notice_send_cancel_not_reached)
         ChatNotice.SendCancelTooLate -> says(R.string.chat_notice_send_cancel_too_late)

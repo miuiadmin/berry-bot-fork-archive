@@ -110,7 +110,7 @@ class PaginationFixtureTest(private val fixtureName: String) {
 
         assertEquals(
             document.getValue("expectedState"),
-            projectWindowState(store.state.value),
+            projectWindowState(store.rawState.value),
             "final window projection ($fixtureName)",
         )
     }

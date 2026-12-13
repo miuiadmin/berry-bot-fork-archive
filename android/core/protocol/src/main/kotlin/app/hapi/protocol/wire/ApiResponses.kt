@@ -920,6 +920,22 @@ data class SingleMessageResponse(
     val message: DecryptedMessage,
 )
 
+/**
+ * `POST /api/sessions/:id/messages/:messageId/delete` — authoritative outcome
+ * of deleting a message (or turn). [deletedMessageIds] lists every removed row
+ * (which may expand beyond the target when [expandedReason] is non-null);
+ * [epoch] is the new server epoch after the deletion.
+ */
+@Serializable
+data class DeleteMessageResponse(
+    val ok: Boolean = true,
+    val deletedMessageIds: List<String> = emptyList(),
+    val deletedCount: Int = 0,
+    val epoch: Long = 0,
+    val nativeStrategy: String = "on-disk",
+    val expandedReason: String? = null,
+)
+
 /** `POST /api/sessions/:id/upload/delete` (RPC-wrapped: check [success]). */
 @Serializable
 data class DeleteUploadResponse(

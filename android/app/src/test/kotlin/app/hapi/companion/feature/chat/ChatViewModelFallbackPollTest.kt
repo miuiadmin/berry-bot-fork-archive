@@ -75,13 +75,13 @@ class ChatViewModelFallbackPollTest {
         Harness(scope, transport, api, now = { scope.currentTime })
 
     @Test
-    fun `an idle session is polled on the beat but not more often than the 30 s floor`() = runTest {
+    fun `an idle session is polled on the beat but not more often than the 15 s floor`() = runTest {
         val api = FakeMessagesApi()
         val h = harness(this, api, DownTransport())
         openWithRows(h)
 
-        // Nine seconds in: no beat has come round yet.
-        advanceTimeBy(9_000)
+        // Four seconds in: no beat has come round yet (5 s busy tick).
+        advanceTimeBy(4_000)
         runCurrent()
         val before = tailAsks(api)
 
@@ -90,53 +90,62 @@ class ChatViewModelFallbackPollTest {
         runCurrent()
         assertEquals(before + 1, tailAsks(api), "the first beat asks for the tail")
 
-        // Two more beats inside the floor: an idle session is not worth ten seconds.
-        advanceTimeBy(20_000)
-        runCurrent()
-        assertEquals(before + 1, tailAsks(api), "an idle session waits out the 30 s floor")
-
-        // 30 s after the last poll the floor is spent and the beat asks again.
+        // Two more beats inside the 15 s floor: an idle session waits out the floor.
         advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(before + 1, tailAsks(api), "an idle session waits out the 15 s floor")
+
+        // 15 s after the last poll the floor is spent and the beat asks again.
+        advanceTimeBy(5_000)
         runCurrent()
         assertEquals(before + 2, tailAsks(api), "the floor spent, the next beat asks")
         h.close()
     }
 
     @Test
-    fun `a thinking session is polled on every beat`() = runTest {
+    fun `a thinking session is polled on every 5 s beat`() = runTest {
         val api = FakeMessagesApi()
         val h = harness(this, api, DownTransport())
         openWithRows(h)
-        h.sessionStore.setDetail(detailSession().copy(thinking = true))
+        val thinkingDetail = detailSession().copy(thinking = true)
+        h.sessionStore.detailToLoad = thinkingDetail
+        h.sessionStore.setDetail(thinkingDetail)
         runCurrent()
         val before = tailAsks(api)
 
-        advanceTimeBy(10_000)
+        advanceTimeBy(5_000)
         runCurrent()
-        assertEquals(before + 1, tailAsks(api), "a thinking session is asked again on the next beat")
-        advanceTimeBy(10_000)
+        assertEquals(before + 1, tailAsks(api), "a thinking session is asked again on the 5 s beat")
+        advanceTimeBy(5_000)
         runCurrent()
         assertEquals(before + 2, tailAsks(api), "and on the one after that: no idle floor while it thinks")
         h.close()
     }
 
     @Test
-    fun `a stream that comes back stops the table`() = runTest {
+    fun `foreground reconciliation continues even while SSE is connected and heals turn end after 250 ms`() = runTest {
         val transport = DownTransport()
         val api = FakeMessagesApi()
         val h = harness(this, api, transport)
         openWithRows(h)
 
-        advanceTimeBy(10_000)
-        runCurrent()
-
-        // SSE is back: it carries the updates now, so REST stops being asked.
+        // SSE is connected: foreground reconciliation still runs (heartbeats do not prove zero missed replies).
         transport.handshake()
         runCurrent()
-        val stopped = tailAsks(api)
-        advanceTimeBy(120_000)
+        h.sessionStore.setDetail(detailSession().copy(thinking = true))
         runCurrent()
-        assertEquals(stopped, tailAsks(api), "a live stream means no fallback polls at all")
+        val connectedBefore = tailAsks(api)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue(tailAsks(api) > connectedBefore, "connected SSE still runs foreground reconciliation")
+
+        // Turn finishes (thinking true -> false): schedules a 250 ms forced gap recovery.
+        val beforeFinish = tailAsks(api)
+        h.sessionStore.setDetail(detailSession().copy(thinking = false))
+        runCurrent()
+        advanceTimeBy(250)
+        runCurrent()
+        assertTrue(tailAsks(api) > beforeFinish, "thinking true -> false triggers 250 ms turn-end reconcile")
         h.close()
     }
 
@@ -146,7 +155,7 @@ class ChatViewModelFallbackPollTest {
         val h = harness(this, api, DownTransport())
         openWithRows(h)
 
-        advanceTimeBy(10_000)
+        advanceTimeBy(5_000)
         runCurrent()
 
         // Away: nothing is asked, however long the process stays out.
@@ -157,12 +166,11 @@ class ChatViewModelFallbackPollTest {
         runCurrent()
         assertEquals(parked, tailAsks(api), "a backgrounded chat asks for nothing")
 
-        // Back with the streams still down: one catch-up there and then (web's
-        // `visibilitychange` resync), not a whole ladder of them.
+        // Back: one catch-up immediately (coalesced by 1 s), then resumes the 5 s beat.
         h.lifecycleForeground.value = true
         runCurrent()
         assertEquals(parked + 1, tailAsks(api), "the return catches up once, at once")
-        advanceTimeBy(9_000)
+        advanceTimeBy(4_000)
         runCurrent()
         assertEquals(parked + 1, tailAsks(api), "and the beat has not come round yet")
 

@@ -6,7 +6,9 @@ import android.os.SystemClock
 import android.util.Log
 import app.hapi.companion.CrashLogStore
 import androidx.annotation.RequiresApi
+import app.hapi.companion.feature.chat.ChatUiSnapshotCache
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
+import app.hapi.companion.ui.markdown.MarkdownRenderCache
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.RecentSkills
 import app.hapi.companion.feature.chat.composer.ComposerDraftSnapshots
@@ -20,6 +22,7 @@ import app.hapi.companion.feature.telemetry.TelemetryService
 import app.hapi.companion.feature.toasts.HubNoticeSource
 import app.hapi.companion.feature.toasts.HubToasts
 import app.hapi.data.HubSession
+import app.hapi.data.api.MessagesQuery
 import app.hapi.data.clock.HubClock
 import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.CredentialStore
@@ -54,11 +57,16 @@ import app.hapi.data.store.MessageWindowStores
 import app.hapi.data.store.ScratchlistStore
 import app.hapi.data.store.SessionStore
 import app.hapi.data.store.SessionTaskStore
+import app.hapi.data.store.SessionWarmupCoordinator
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.data.store.UsageQuotaStore
+import app.hapi.data.store.WarmSessionCache
 import app.hapi.data.store.WindowSnapshots
+import app.hapi.data.store.sessionWarmVersion
+import app.hapi.protocol.window.INITIAL_PAGE_SIZE
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.HubSettings
+import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.TelemetryDeviceWire
 import app.hapi.protocol.wire.TelemetryLevel
 import app.hapi.protocol.wire.UpdateFeaturesRequest
@@ -356,32 +364,84 @@ class HubGraph(
         }
     }
 
+    /**
+     * Coordinates speculative background session prewarming against foreground
+     * timeline loads and session-row taps (port of Web `sessionPageWarmup.ts`).
+     */
+    val warmupCoordinator: SessionWarmupCoordinator = SessionWarmupCoordinator(clockMs = nowMs)
+
+    /**
+     * Isolated disk cache for speculative prewarmed first-paint pages
+     * (`warm-windows/`), strictly separated from [WindowSnapshots] (`windows/`).
+     */
+    val warmSessionCache: WarmSessionCache = WarmSessionCache(File(snapshotDir, "warm-windows"))
+
     val messageWindows: MessageWindowStores = MessageWindowStores(
         api = session.api,
         scope = scope,
         snapshots = WindowSnapshots(File(snapshotDir, "windows"), scope = scope),
         historyRetentionLimit = app.hapi.protocol.window.OLDER_LOAD_WINDOW_SIZE,
         previewMode = true,
+        warmupCoordinator = warmupCoordinator,
+        warmCache = warmSessionCache,
     )
 
     /**
-     * Tap-time concurrent prefetch: hydrates any persisted snapshot for
-     * [sessionId], marks activation so cached re-entry prefers latest, and
-     * starts `syncTail()`. `MessageWindowStore.syncTail()` single-flights with
-     * `ChatViewModel` when Compose navigation lands — zero duplicate requests.
+     * Tap-time concurrent prefetch (port of Web `prefetchSessionOpenPage`):
+     * records the tap in [warmupCoordinator] (pausing background warmup and
+     * prioritizing recent taps) and triggers [HapiApi.prefetchMessages] to
+     * promote any in-flight/settled warm request or enqueue a normal-priority
+     * foreground first-page fetch — without touching [messageWindows] or
+     * [WindowSnapshots] before navigation lands.
      */
     fun prefetchSessionTail(sessionId: String) {
         if (sessionId.isBlank()) return
-        scope.launch {
-            runCatching { prefetchSessionTailNow(sessionId) }
-        }
+        warmupCoordinator.noteTap(sessionId)
+        session.api.prefetchMessages(sessionId, INITIAL_WARM_QUERY)
     }
 
     suspend fun prefetchSessionTailNow(sessionId: String) {
-        if (sessionId.isBlank()) return
-        val store = messageWindows.open(sessionId)
-        store.activate()
-        store.syncTail()
+        prefetchSessionTail(sessionId)
+    }
+
+    /**
+     * Speculative background warmup for [summary]: fetches the latest cold-open
+     * page via [HapiApi.warmMessages] and persists it into the isolated
+     * [warmSessionCache] without ever touching [messageWindows] or
+     * [WindowSnapshots].
+     */
+    suspend fun warmSessionPage(summary: SessionSummary): Boolean {
+        val version = sessionWarmVersion(summary)
+        return warmSession(
+            sessionId = summary.id,
+            version = version,
+            stillRelevant = {
+                sessionStore.sessions.value.firstOrNull { it.id == summary.id }?.let { current ->
+                    current.metadata?.lifecycleState != "archived" &&
+                        sessionWarmVersion(current) == version
+                } ?: false
+            },
+        )
+    }
+
+    /**
+     * Speculative background warmup for [sessionId] at [version].
+     * Returns `true` when a warm page was fetched and saved into [warmSessionCache].
+     */
+    suspend fun warmSession(
+        sessionId: String,
+        version: String,
+        stillRelevant: () -> Boolean = { true },
+    ): Boolean {
+        if (sessionId.isBlank() || version.isBlank()) return false
+        val response = session.api.warmMessages(
+            sessionId = sessionId,
+            query = INITIAL_WARM_QUERY,
+            version = version,
+            stillRelevant = stillRelevant,
+        ) ?: return false
+        if (!stillRelevant()) return false
+        return warmSessionCache.save(sessionId, version, response)
     }
 
     /**
@@ -454,6 +514,19 @@ class HubGraph(
 
     /** Hub-lifetime bot summary & ledger-tick store (`GET /api/bots`, SSE `bots-changed`). */
     val botStore: BotStore = BotStore(api = session.api, scope = scope)
+
+    /**
+     * Hub-lifetime parsed Markdown LRU shared across chat visits (8 MB cap).
+     * Keeping parsed trees across chat exits eliminates the 1-frame raw-Markdown
+     * flash when returning to a session.
+     */
+    internal val markdownCache: MarkdownRenderCache = MarkdownRenderCache()
+
+    /**
+     * Hub-lifetime bounded LRU of last rendered chat states for Frame-0 re-entry
+     * without skeleton or header/status-bar flicker.
+     */
+    internal val chatUiSnapshots: ChatUiSnapshotCache = ChatUiSnapshotCache()
 
     /**
      * The sessions' export dialog support (web `api` + `localStorage`
@@ -720,6 +793,8 @@ class HubGraph(
         runCatching { terminalHttpClient.dispatcher.executorService.shutdown() }
         runCatching { terminalHttpClient.connectionPool.evictAll() }
         runCatching { imageLoader.shutdown() }
+        runCatching { session.api.clearPrefetchedMessages() }
+        runCatching { warmupCoordinator.reset() }
         runCatching { session.close() }
     }
 
@@ -730,6 +805,13 @@ class HubGraph(
 
         /** Web `HappyThread` hub-settings cadence (`refetchInterval: 30_000`). */
         const val HUB_SETTINGS_REFRESH_MS: Long = 30_000L
+
+        /** Matches `MessageWindowStore` cold first-page query so tap promotion hits cleanly. */
+        val INITIAL_WARM_QUERY = MessagesQuery.Latest(
+            limit = INITIAL_PAGE_SIZE,
+            minConversation = 1,
+            previewMode = true,
+        )
 
         /**
          * Filesystem-safe per-hub directory name. Distinct hubs must map to

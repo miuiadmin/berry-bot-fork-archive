@@ -1,5 +1,7 @@
 package app.hapi.protocol.wire
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -54,6 +56,21 @@ data class SendMessageRequest(
 @Serializable
 data class QueuedStateRequest(
     val localIds: List<String>,
+)
+
+/**
+ * `POST /api/sessions/:id/messages/:messageId/delete` — deletes a message (or
+ * turn) from the session's transcript and native store. [mode] is `'message'`
+ * (default) or `'turn'`; [expectedEpoch] fences the mutation against concurrent
+ * history edits; [dryRun] previews the affected ids without mutating.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class DeleteMessageRequest(
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val mode: String = "message",
+    val expectedEpoch: Long? = null,
+    val dryRun: Boolean? = null,
 )
 
 /**

@@ -41,13 +41,20 @@ class WindowSnapshots(
 ) {
     private val lock = Any()
     private val pending = LinkedHashMap<String, PersistedMessageWindow>()
-    private val debounceJobs = HashMap<String, Job>()
+    private val throttleJobs = HashMap<String, Job>()
 
     /** Number of atomic disk writes completed; exposed for unit tests. */
     @Volatile
     internal var diskWriteCount: Int = 0
         private set
 
+    /**
+     * Leading-armed fixed-interval throttle (web `schedulePersist`): updates the
+     * latest pending snapshot for [sessionId] and arms one timer when none is
+     * active. Subsequent saves during the interval replace the pending payload
+     * without resetting the timer, so continuous SSE streaming can never starve
+     * disk persistence.
+     */
     suspend fun save(sessionId: String, snapshot: PersistedMessageWindow) {
         val targetScope = scope
         if (targetScope == null || debounceMs <= 0L) {
@@ -56,48 +63,56 @@ class WindowSnapshots(
         }
         synchronized(lock) {
             pending[sessionId] = snapshot
-            debounceJobs.remove(sessionId)?.cancel()
-            val job = targetScope.launch {
-                try {
+            val active = throttleJobs[sessionId]
+            if (active != null && active.isActive) return
+            armThrottleLocked(targetScope, sessionId)
+        }
+    }
+
+    private fun armThrottleLocked(targetScope: CoroutineScope, sessionId: String) {
+        lateinit var job: Job
+        job = targetScope.launch {
+            try {
+                while (true) {
                     delay(debounceMs)
-                    val toWrite = synchronized(lock) {
-                        if (pending[sessionId] === snapshot) {
-                            pending.remove(sessionId)
-                        } else {
-                            null
-                        }
-                    } ?: return@launch
+                    val toWrite = synchronized(lock) { pending.remove(sessionId) }
+                        ?: return@launch
                     writeToDisk(sessionId, toWrite)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Exception) {
-                    // Best-effort snapshot persistence; next change retries.
-                } finally {
-                    synchronized(lock) {
-                        if (debounceJobs[sessionId]?.isActive != true) {
-                            debounceJobs.remove(sessionId)
+                    val hasMore = synchronized(lock) { pending.containsKey(sessionId) }
+                    if (!hasMore) return@launch
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                // Best-effort snapshot persistence; next change retries.
+            } finally {
+                synchronized(lock) {
+                    if (throttleJobs[sessionId] === job) {
+                        throttleJobs.remove(sessionId)
+                        if (pending.containsKey(sessionId)) {
+                            armThrottleLocked(targetScope, sessionId)
                         }
                     }
                 }
             }
-            debounceJobs[sessionId] = job
         }
+        throttleJobs[sessionId] = job
     }
 
     /**
-     * Immediately writes pending debounced snapshot(s) to disk. Safe to call
+     * Immediately writes pending throttled snapshot(s) to disk. Safe to call
      * during scope teardown or backgrounding (runs the disk write under
      * [NonCancellable]).
      */
     suspend fun flush(sessionId: String? = null) {
         val batch: List<Pair<String, PersistedMessageWindow>> = synchronized(lock) {
             if (sessionId != null) {
-                debounceJobs.remove(sessionId)?.cancel()
+                throttleJobs.remove(sessionId)?.cancel()
                 val snapshot = pending.remove(sessionId)
                 if (snapshot != null) listOf(sessionId to snapshot) else emptyList()
             } else {
-                debounceJobs.values.forEach { it.cancel() }
-                debounceJobs.clear()
+                throttleJobs.values.forEach { it.cancel() }
+                throttleJobs.clear()
                 val all = pending.entries.map { it.key to it.value }
                 pending.clear()
                 all
@@ -130,7 +145,7 @@ class WindowSnapshots(
 
     suspend fun delete(sessionId: String) {
         synchronized(lock) {
-            debounceJobs.remove(sessionId)?.cancel()
+            throttleJobs.remove(sessionId)?.cancel()
             pending.remove(sessionId)
         }
         withContext(io) {
