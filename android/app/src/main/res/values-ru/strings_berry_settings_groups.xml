@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_hub_group_general">Аккаунт и основные</string>
+    <string name="settings_hub_group_appearance">Оформление и интерфейс</string>
+    <string name="settings_hub_group_devices">Устройства и модели</string>
+    <string name="settings_hub_group_data">Данные и о программе</string>
+</resources>

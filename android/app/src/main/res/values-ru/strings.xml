@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">HAPI</string>
+    <string name="app_name">Berry-HAPI</string>
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">Копировать</string>
@@ -965,6 +965,7 @@
     <string name="chat_send_error_fallback" formatted="false">Не удалось отправить сообщение. Отредактируйте и попробуйте ещё раз.</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">Готово к вводу</string>
+    <string name="toast_reply_title">Ответ в чате %1$s</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s ожидает в %2$s</string>
     <!-- web `toast.scheduledNotSent.title` -->
@@ -1180,6 +1181,7 @@
     <string name="chat_open_trace_none">Для этой сессии трассировка ещё не записана.</string>
     <string name="chat_open_trace_cached">Из кэша</string>
     <string name="chat_open_trace_loading">Загрузка первых сообщений…</string>
+    <string name="chat_open_trace_first_draw">Первая отрисовка сообщения: %1$s</string>
     <string name="chat_open_trace_summary">Первая строка %1$s · Готово %2$s · Запросы: %3$d · Строки: %4$d</string>
     <string name="chat_open_trace_col_request">Запрос</string>
     <string name="chat_open_trace_col_start">Старт</string>
@@ -1246,7 +1248,7 @@
     <string name="pending_row_parked">Остановлено · ещё не отправлено</string>
     <string name="pending_action_send_parked">Отправить</string>
     <string name="pending_action_resume_and_send">Возобновить и отправить</string>
-    <string name="send_status_sending">Отправка…</string>
+    <string name="send_status_sending">Отправка</string>
     <string name="send_status_failed">Не отправлено</string>
     <string name="send_action_retry">Повторить</string>
     <string name="send_action_cancel_sending">Отменить отправку</string>

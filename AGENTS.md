@@ -3,6 +3,19 @@
 HAPI is a local-first platform for running coding agents with remote control via web/phone.
 CLI wraps agents → hub (Socket.IO) → web/native clients (REST + SSE).
 
+## This repository is a fork
+
+This is **Berry Bot**, a downstream fork of `tiann/hapi`; `origin` is `miuiadmin/berry-bot`, default
+branch `stack`, and `upstream` is `tiann/hapi`. [docs/UPSTREAM.md](docs/UPSTREAM.md) is the charter:
+how upstream syncs in, what stays fork-only, and which fixes are worth a pull request upstream.
+
+Two consequences for any task in this repo:
+
+- **`android/` is ours, not upstream's.** It is the Berry-HAPI client (`com.berry.hapi`) and follows
+  [android/docs/BERRY_DESIGN_SPEC.md](android/docs/BERRY_DESIGN_SPEC.md). Never re-import upstream's
+  `run.hapi.companion` client over it, and resolve upstream sync conflicts in `android/` with our side.
+- **Berry Design is fork-only.** Do not propose it upstream and do not let a sync quietly delete it.
+
 ## Task boundaries
 
 - Complete the requested deliverable and relevant verification; do not stop at the first implementation unless the user requested a review checkpoint.

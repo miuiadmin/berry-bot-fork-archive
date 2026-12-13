@@ -2,9 +2,11 @@ package app.hapi.companion.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -21,7 +23,10 @@ import kotlinx.serialization.builtins.serializer
  * Process-wide drafts DataStore. Separate from `hapi_prefs` so bursty
  * draft writes never contend with the hub roster file.
  */
-internal val Context.chatDraftsDataStore: DataStore<Preferences> by preferencesDataStore(name = "chat_drafts")
+internal val Context.chatDraftsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "chat_drafts",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * [ChatDrafts] over a Preferences DataStore, keys scoped `draft:<hub>:<id>`

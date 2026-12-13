@@ -1,0 +1,13 @@
+<resources>
+    <string name="toast_recovery_review">Review notifications</string>
+    <string name="toast_recovery_open_sessions">Open sessions</string>
+    <string name="toast_recovery_clear_reminder">Clear overflow reminder</string>
+    <plurals name="toast_recovery_more_from_source">
+        <item quantity="one">%d more alert arrived. Open sessions to check pending requests and task results.</item>
+        <item quantity="other">%d more alerts arrived. Open sessions to check pending requests and task results.</item>
+    </plurals>
+    <plurals name="toast_recovery_more">
+        <item quantity="one">%d more alert arrived; its details are no longer available here.</item>
+        <item quantity="other">%d more alerts arrived; their details are no longer available here.</item>
+    </plurals>
+</resources>

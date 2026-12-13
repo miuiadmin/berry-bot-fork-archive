@@ -97,7 +97,7 @@ class ClockWiringTest {
             "SseEngine must measure idle time on HubGraph's own reading",
         )
         assertTrue(
-            Regex("""UsageQuotaStore\(\s*session\.api\s*,\s*scope\s*,\s*nowMs\s*\)""").containsMatchIn(graph),
+            Regex("""UsageQuotaStore\([^)]*nowMs\s*=\s*nowMs""").containsMatchIn(graph),
             "the quota cache's stale windows must be measured on HubGraph's own reading",
         )
         // One reading, one domain: a second monotonic source at the assembly point is how

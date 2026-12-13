@@ -103,13 +103,13 @@ class SessionOpsDialogsTest {
         val field = tag("rename-session-field")
         val errorBox = tag("hapi-dialog-error")
         val cancel = compose.onNodeWithText("Cancel", useUnmergedTree = true).fetchSemanticsNode().rect()
-        assertClose(384.dp, dialog.right - dialog.left, "dialog width")
-        assertClose(56.dp, field.top - dialog.top, "field under title")
-        assertClose(118.dp, errorBox.top - dialog.top, "red block 16dp under field")
-        assertClose(352.dp, errorBox.right - errorBox.left, "red block fills the dialog content")
+        assertClose(372.dp, dialog.right - dialog.left, "dialog width")
+        assertClose(62.dp, field.top - dialog.top, "field under title")
+        assertClose(124.dp, errorBox.top - dialog.top, "red block 16dp under field")
+        assertClose(332.dp, errorBox.right - errorBox.left, "red block fills the dialog content")
         assertClose(44.dp, errorBox.bottom - errorBox.top, "single-line red block 12+20+12")
-        assertClose(178.dp + 8.dp, cancel.top - dialog.top, "buttons 16dp under red block")
-        assertClose(230.dp, dialog.bottom - dialog.top, "total height matches web rename-failed")
+        assertClose(186.dp + 8.dp, cancel.top - dialog.top, "buttons 18dp under red block")
+        assertClose(242.dp, dialog.bottom - dialog.top, "total height matches pillowy rename-failed")
 
         // Retrying succeeds and closes the dialog.
         failNext = false
@@ -401,11 +401,11 @@ class SessionOpsDialogsTest {
             .fetchSemanticsNodes().first { it.positionInRoot.y > title.bottom.value * compose.density.density }.rect()
         val errorBox = tag("hapi-dialog-error")
         val cancel = compose.onNodeWithText("Cancel", useUnmergedTree = true).fetchSemanticsNode().rect()
-        assertClose(54.dp, description.top - dialog.top, "description 14dp under title")
-        assertClose(12.dp, errorBox.top - description.bottom, "red block 12dp (mt-3) under description")
-        assertClose(352.dp, errorBox.right - errorBox.left, "red block fills the dialog content")
+        assertClose(60.dp, description.top - dialog.top, "description under title")
+        assertClose(14.dp, errorBox.top - description.bottom, "red block 14dp under description")
+        assertClose(332.dp, errorBox.right - errorBox.left, "red block fills the dialog content")
         assertClose(44.dp, errorBox.bottom - errorBox.top, "single-line red block 12+20+12")
-        assertClose(16.dp + 8.dp, cancel.top - errorBox.bottom, "buttons 16dp (mt-4) under red block")
+        assertClose(18.dp + 8.dp, cancel.top - errorBox.bottom, "buttons 18dp under red block")
 
         // Next failure: unreachable network shows the localized unreachable sentence.
         nextFailure = IOException("network down")

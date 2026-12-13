@@ -169,6 +169,7 @@ private fun <T> ChoiceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .background(
                 color = if (selected) {
@@ -176,9 +177,9 @@ private fun <T> ChoiceRow(
                 } else {
                     Color.Transparent
                 },
-                shape = MaterialTheme.shapes.small,
+                shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape,
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         option.swatch?.let { swatch ->
@@ -212,7 +213,7 @@ private fun <T> ChoiceRow(
  */
 @Composable
 private fun SwatchChip(swatch: ChoiceSwatch) {
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
             .size(width = 36.dp, height = 20.dp)

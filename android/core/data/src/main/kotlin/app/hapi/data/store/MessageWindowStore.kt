@@ -1,5 +1,8 @@
 package app.hapi.data.store
 
+import app.hapi.data.api.asMessageReadFailure
+import app.hapi.protocol.window.MessageReadFailure
+
 import app.hapi.data.api.MessagesApi
 import app.hapi.data.api.MessagesQuery
 import app.hapi.protocol.chat.AGENT_MESSAGE_PAYLOAD_TYPE
@@ -22,6 +25,7 @@ import app.hapi.protocol.window.asWindowMessage
 import app.hapi.protocol.window.buildOptimisticMessage
 import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.DecryptedMessage
+import app.hapi.protocol.wire.MessageContextPage
 import app.hapi.protocol.wire.MessagesPage
 import app.hapi.protocol.wire.MessagesResponse
 import app.hapi.protocol.wire.SyncEvent
@@ -586,12 +590,12 @@ class MessageWindowStore(
             throw cancellation
         } catch (error: Throwable) {
             if (!isCurrentTailSync(generation)) return
-            finishTailSync(generation, error.message ?: "Failed to synchronize messages")
+            finishTailSync(generation, error.message ?: "Failed to synchronize messages", error.asMessageReadFailure())
         }
     }
 
-    private suspend fun finishTailSync(generation: Long, warning: String?) {
-        update { MessageWindowLogic.finishTailSync(it, generation, warning) }
+    private suspend fun finishTailSync(generation: Long, warning: String?, failure: MessageReadFailure? = null) {
+        update { MessageWindowLogic.finishTailSync(it, generation, warning, failure) }
         persist()
     }
 
@@ -813,6 +817,13 @@ class MessageWindowStore(
 
     // -------------------------------------------------------- context loads --
 
+    private data class PreparedMessageContext(
+        val page: MessageContextPage,
+        val retained: List<WindowMessage>,
+        /** Null for a response that cannot replace the window (target missing). */
+        val baselineById: Map<String, WindowMessage>?,
+    )
+
     /**
      * Replace the server portion of the window with a bounded context around
      * one message (web `loadMessageContext`) — a search jump lands mid-history
@@ -854,7 +865,9 @@ class MessageWindowStore(
             } else {
                 val generation = state.olderGeneration + 1
                 _state.value = MessageWindowLogic.beginOlderLoad(state, generation)
-                state.messages.associateBy { it.id } to generation
+                // Capture immutable row identities in O(1). Don't index the old window
+                // under the state lock or for an unavailable result.
+                state.messages to generation
             }
         } ?: return MessageContextLoadResult.Busy
         val (requestBaseline, generation) = reservation
@@ -863,22 +876,36 @@ class MessageWindowStore(
             // A UI-initiated jump: the request itself runs off the caller's
             // dispatcher (the gap-recovery sweep shares the endpoint but keeps
             // its existing call path).
-            val response = withContext(Dispatchers.IO) {
-                api.getMessageContext(sessionId, messageId)
+            val prepared = withContext(Dispatchers.IO) {
+                val response = api.getMessageContext(sessionId, messageId) ?: return@withContext null
+                if (_state.value.olderGeneration != generation) return@withContext null
+                var containsTarget = false
+                val retained = buildList(response.messages.size) {
+                    for (wire in response.messages) {
+                        val row = wire.asWindowMessage()
+                        if (!MessageWindowLogic.shouldRetainWindowMessage(row)) continue
+                        add(row)
+                        if (row.id == response.targetMessageId) containsTarget = true
+                    }
+                }
+                PreparedMessageContext(
+                    response.page,
+                    retained,
+                    if (containsTarget) requestBaseline.associateBy { it.id } else null,
+                )
             }
             if (_state.value.olderGeneration != generation) {
                 return MessageContextLoadResult.Stale
             }
 
-            if (response == null) {
+            if (prepared == null) {
                 update { MessageWindowLogic.finishContextLoadUnavailable(it, generation, warning = null) }
                 persist()
                 return MessageContextLoadResult.Unavailable
             }
 
-            val retained = response.messages.map { it.asWindowMessage() }
-                .filter { MessageWindowLogic.shouldRetainWindowMessage(it) }
-            if (retained.none { it.id == response.targetMessageId }) {
+            val baselineById = prepared.baselineById
+            if (baselineById == null) {
                 update {
                     MessageWindowLogic.finishContextLoadUnavailable(
                         it,
@@ -896,9 +923,9 @@ class MessageWindowStore(
                 applied = true
                 MessageWindowLogic.applyMessageContextResponse(
                     previous,
-                    retained,
-                    response.page,
-                    requestBaseline,
+                    prepared.retained,
+                    prepared.page,
+                    baselineById,
                 )
             }
             persist()
@@ -1817,7 +1844,13 @@ class MessageWindowStore(
         }
 
         val reconstructed = manifest.mapNotNull { entry ->
-            fetchedById[entry.id] ?: requestBaseline[entry.id]
+            val baselineRow = requestBaseline[entry.id]
+            val fetchedRow = fetchedById[entry.id]
+            when {
+                fetchedRow != null -> MessageWindowLogic.preserveLocalFullRow(baselineRow, fetchedRow)
+                baselineRow != null -> baselineRow
+                else -> null
+            }
         }
         return ReconciledLatestPage(reconstructed, manifestResponse.page)
     }

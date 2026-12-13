@@ -36,7 +36,7 @@ class ShareTurnCardActionsTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
-    private val cardUri: Uri = Uri.parse("content://run.hapi.companion.attachments/share_images/card.png")
+    private val cardUri: Uri = Uri.parse("content://com.berry.hapi.attachments/share_images/card.png")
 
     private fun clipboard(): ClipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
@@ -68,7 +68,7 @@ class ShareTurnCardActionsTest {
 
     @Test
     fun `the provider the card is served from is the attachment one`() {
-        assertEquals("run.hapi.companion.attachments", ShareTurnCardActions.providerAuthority(context))
+        assertEquals("com.berry.hapi.attachments", ShareTurnCardActions.providerAuthority(context))
     }
 
     @Test
@@ -96,7 +96,7 @@ class ShareTurnCardActionsTest {
     @Test
     fun `a refused stream is a failed save, not a crash`() = runBlocking {
         // Nothing registered for this uri: the resolver has no stream to hand over.
-        val refused = Uri.parse("content://run.hapi.companion.attachments/share_images/missing.png")
+        val refused = Uri.parse("content://com.berry.hapi.attachments/share_images/missing.png")
 
         assertFalse(ShareTurnCardActions.savePng(context, refused, PNG_BYTES))
     }

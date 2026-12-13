@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_chrome_status_checking">正在检查会话状态</string>
+    <string name="chat_chrome_status_stopped">会话已停止</string>
+    <string name="chat_chrome_network_offline">网络已断开</string>
+    <string name="chat_chrome_status_waiting">等待你操作</string>
+    <string name="chat_chrome_status_working">正在处理</string>
+    <string name="chat_chrome_server_unreachable">暂时连不上服务器</string>
+    <string name="chat_chrome_session_unreachable">暂时连不上此会话</string>
+    <string name="chat_chrome_signin_refresh_failed">暂时无法刷新登录状态</string>
+    <string name="chat_chrome_network_offline_hint">设备联网后将恢复连接。</string>
+    <string name="chat_chrome_retrying_automatically">正在自动重连</string>
+    <string name="chat_chrome_hide_details">隐藏连接详情</string>
+    <string name="chat_chrome_show_details">查看连接详情</string>
+</resources>

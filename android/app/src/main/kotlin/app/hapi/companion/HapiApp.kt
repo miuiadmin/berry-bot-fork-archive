@@ -47,11 +47,16 @@ class HapiApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogStore.install(this)
         appGraph = AppGraph(this)
         appGraph.start()
-        NotificationChannels.ensureCreated(this)
+        runCatching { NotificationChannels.ensureCreated(this) }
+            .onFailure { CrashLogStore.recordNonFatal("HapiApp.NotificationChannels", it) }
         appGraph.scope.launch {
-            appGraph.appLanguage.collect { language -> NotificationChannels.ensureCreated(this@HapiApp, language) }
+            appGraph.appLanguage.collect { language ->
+                runCatching { NotificationChannels.ensureCreated(this@HapiApp, language) }
+                    .onFailure { CrashLogStore.recordNonFatal("HapiApp.NotificationChannels", it) }
+            }
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {

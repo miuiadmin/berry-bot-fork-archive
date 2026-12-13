@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -48,15 +49,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
 import app.hapi.companion.feature.chat.MessagePageBudget
 import app.hapi.companion.feature.chat.PagedTextContent
 import app.hapi.companion.feature.chat.displayPath
 import app.hapi.companion.feature.chat.readTextPage
 import app.hapi.companion.feature.chat.terminalCommand
 import app.hapi.companion.ui.components.DiffView
-import app.hapi.companion.ui.components.HapiCircleDotGlyph
 import app.hapi.companion.ui.components.HapiSquareCheckGlyph
 import app.hapi.companion.ui.components.HapiSquareGlyph
+import app.hapi.companion.ui.components.rememberSpinnerTurns
 import app.hapi.companion.ui.markdown.CodeBlock
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.HapiTypography
@@ -497,8 +499,12 @@ private fun InlineDiff(rows: List<DiffLine>) {
             shown.forEach { line -> DiffRow(line) }
         }
         if (pageEnd < rows.size) {
+            val onTranscriptExpand = LocalOnTranscriptCardExpand.current
             TextButton(
-                onClick = { pages += 1 },
+                onClick = {
+                    onTranscriptExpand?.invoke()
+                    pages += 1
+                },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("tool-diff-more"),
             ) {
                 Text(stringResource(R.string.chat_diff_more_lines, rows.size - pageEnd), style = MaterialTheme.typography.labelSmall)
@@ -1725,16 +1731,26 @@ private fun ChecklistLine(state: ChecklistState, text: String, modifier: Modifie
     )
     // web: the character, a space, the text — an em box and 4px.
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = when (state) {
-                ChecklistState.DONE -> HapiSquareCheckGlyph
-                ChecklistState.IN_PROGRESS -> HapiCircleDotGlyph
-                ChecklistState.PENDING -> HapiSquareGlyph
-            },
-            contentDescription = null,
-            modifier = Modifier.padding(end = 5.dp).size(13.dp),
-            tint = tone,
-        )
+        if (state == ChecklistState.IN_PROGRESS) {
+            val turn = rememberSpinnerTurns(label = "checklist-running")
+            Icon(
+                imageVector = HapiIcons.ToolStatusRunning,
+                contentDescription = null,
+                modifier = Modifier.padding(end = 5.dp).size(13.dp).rotate(turn),
+                tint = tone,
+            )
+        } else {
+            Icon(
+                imageVector = when (state) {
+                    ChecklistState.DONE -> HapiSquareCheckGlyph
+                    ChecklistState.PENDING -> HapiSquareGlyph
+                    ChecklistState.IN_PROGRESS -> HapiIcons.ToolStatusRunning
+                },
+                contentDescription = null,
+                modifier = Modifier.padding(end = 5.dp).size(13.dp),
+                tint = tone,
+            )
+        }
         Text(text = text, style = style)
     }
 }
@@ -1743,8 +1759,13 @@ private fun ChecklistLine(state: ChecklistState, text: String, modifier: Modifie
 @Composable
 private fun DetailsBlock(key: Any, summary: String, tag: String, content: @Composable () -> Unit) {
     var open by rememberSaveable(key, summary) { mutableStateOf(false) }
+    val onCardExpand = LocalOnTranscriptCardExpand.current
     TextButton(
-        onClick = { open = !open },
+        onClick = {
+            val next = !open
+            if (next) onCardExpand?.invoke()
+            open = next
+        },
         contentPadding = PaddingValues(start = 0.dp, end = 12.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.hapi.textSecondary),
         modifier = Modifier.testTag(tag),

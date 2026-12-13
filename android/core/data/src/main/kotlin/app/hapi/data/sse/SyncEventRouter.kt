@@ -49,6 +49,13 @@ interface SyncTargets {
      */
     fun onHandshake(scope: SseSubscriptionKey, subscriptionId: String?) {}
 
+    /** The resume verdict lets transient consumers distinguish a potentially replayed stream. */
+    fun onHandshake(scope: SseSubscriptionKey, subscriptionId: String?, resume: EngineEvent.Resume) =
+        onHandshake(scope, subscriptionId)
+
+    /** Hub sends ephemeral toasts to every visible pipe; the receiver may select a canonical pipe. */
+    fun onToast(scope: SseSubscriptionKey, event: SyncEvent.Toast) = onToast(event)
+
     /**
      * A machine announced a newer agy model catalog
      * (`machine-agy-models-updated`; web cancels + invalidates its
@@ -87,7 +94,7 @@ class SyncEventRouter(private val targets: SyncTargets) {
     fun route(scope: SseSubscriptionKey, event: EngineEvent) {
         when (event) {
             is EngineEvent.Handshake -> {
-                targets.onHandshake(scope, event.subscriptionId)
+                targets.onHandshake(scope, event.subscriptionId, event.resume)
                 if (event.resume == EngineEvent.Resume.Gap) {
                     targets.requestFullResync(scope)
                 }
@@ -126,7 +133,7 @@ class SyncEventRouter(private val targets: SyncTargets) {
 
             is SyncEvent.BotItemsChanged -> targets.onBotItemsChanged(scope, event)
 
-            is SyncEvent.Toast -> targets.onToast(event)
+            is SyncEvent.Toast -> targets.onToast(scope, event)
 
             is SyncEvent.Heartbeat,
             is SyncEvent.ConnectionChanged,

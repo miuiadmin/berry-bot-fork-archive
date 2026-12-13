@@ -2,6 +2,7 @@ package app.hapi.companion.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -20,7 +21,10 @@ import kotlinx.coroutines.flow.map
  * bursty per-toggle writes never contend with the settings file
  * (`chat_drafts` precedent).
  */
-internal val Context.sessionGroupCollapseDataStore: DataStore<Preferences> by preferencesDataStore(name = "session_group_collapse")
+internal val Context.sessionGroupCollapseDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "session_group_collapse",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * [SessionGroupCollapsePrefs] over a Preferences DataStore: one JSON blob per

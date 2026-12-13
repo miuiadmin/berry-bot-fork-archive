@@ -561,6 +561,26 @@ class StoreSyncTargetsTest {
     }
 
     @Test
+    fun `foreground hooks receive the global handshake and durable message only`() = runTest {
+        val messages = mutableListOf<SyncEvent.MessageReceived>()
+        val resumes = mutableListOf<EngineEvent.Resume>()
+        val router = SyncEventRouter(StoreSyncTargets(
+            FakeSessionListStore(), FakeMachineListStore(), backgroundScope,
+            onGlobalMessageReceived = { messages += it },
+            onGlobalResume = { resumes += it },
+        ))
+        val session = SseSubscriptionKey.Session("s1")
+        val handshake = EngineEvent.Handshake("sub-1", EngineEvent.Resume.Ok)
+        val event = sync("""{"type":"message-received","sessionId":"s1","message":{"id":"m1","seq":1,"createdAt":40,"content":{"role":"agent","content":{"type":"codex","data":{"type":"message","message":"Done"}}}}}""")
+        router.route(session, handshake)
+        router.route(session, event)
+        router.route(global, handshake)
+        router.route(global, event)
+        assertEquals(listOf(EngineEvent.Resume.Ok), resumes)
+        assertEquals("m1", messages.single().message.id)
+    }
+
+    @Test
     fun `toast events reach the callback`() = runTest {
         val toasts = mutableListOf<SyncEvent.Toast>()
         val router = SyncEventRouter(
@@ -571,10 +591,9 @@ class StoreSyncTargetsTest {
                 onToastEvent = { toasts += it },
             )
         )
-        router.route(
-            global,
-            sync("""{"type":"toast","data":{"title":"t","body":"b","sessionId":"s1","url":"/sessions/s1"}}"""),
-        )
+        val toast = sync("""{"type":"toast","data":{"title":"t","body":"b","sessionId":"s1","url":"/sessions/s1"}}""")
+        router.route(SseSubscriptionKey.Session("s1"), toast)
+        router.route(global, toast)
         assertEquals(1, toasts.size)
         assertEquals("t", toasts.single().data.title)
     }

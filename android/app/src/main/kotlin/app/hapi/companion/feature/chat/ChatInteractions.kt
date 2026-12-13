@@ -53,6 +53,8 @@ data class ChatInteractions(
      * delivered under `previewMode=1` is replaced in place with its full body.
      */
     val ensureFullMessage: (blockId: String) -> Unit = {},
+    /** True while [blockId] is backed by a `previewMode=1` truncated row awaiting full fetch. */
+    val isBlockTextPendingFull: (blockId: String) -> Boolean = { false },
     /** Hub setting `sessionSummaryInChat`: true renders compact status summary footer; false strips it. */
     val showSessionSummaryInChat: Boolean = false,
     /**

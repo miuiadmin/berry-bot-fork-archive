@@ -3,6 +3,7 @@ package app.hapi.data.auth
 import app.hapi.protocol.wire.AuthResponse
 import app.hapi.protocol.wire.HapiJson
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -74,7 +75,13 @@ class TokenAuthenticator(
     /** The JWT requests should carry right now (memory first, then store). */
     fun currentJwt(): String? {
         cachedJwt?.let { return it }
-        val stored = credentialStore.get(hubUrl)?.jwt
+        val stored = try {
+            credentialStore.get(hubUrl)?.jwt
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
         if (stored != null) cachedJwt = stored
         return stored
     }
@@ -126,7 +133,15 @@ class TokenAuthenticator(
 
     /** Blocking `POST /api/auth`; call only while holding [mutex], off the main thread. */
     private fun exchangeLocked(): String? {
-        val credentials = credentialStore.get(hubUrl) ?: run {
+        val credentials = try {
+            credentialStore.get(hubUrl)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Transient Keystore / encrypted-storage error: do not crash OkHttp or
+            // falsely emit MISSING_CREDENTIALS and sign the user out.
+            return null
+        } ?: run {
             authEvents?.onAuthTerminal(hubUrl, AuthTerminalReason.MISSING_CREDENTIALS)
             return null
         }
@@ -156,7 +171,13 @@ class TokenAuthenticator(
                 return null
             }
             rejectedSecret = null
-            credentialStore.set(credentials.copy(jwt = auth.token, jwtObtainedAtMs = nowMs()))
+            try {
+                credentialStore.set(credentials.copy(jwt = auth.token, jwtObtainedAtMs = nowMs()))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the fresh JWT in memory even when persistent storage fails transiently.
+            }
             cachedJwt = auth.token
             return auth.token
         }

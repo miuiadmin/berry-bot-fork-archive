@@ -2,6 +2,9 @@ package app.hapi.companion.di
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import app.hapi.companion.CrashLogStore
 import androidx.annotation.RequiresApi
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
@@ -14,6 +17,8 @@ import app.hapi.companion.feature.sessions.SessionExportFormatStore
 import app.hapi.companion.feature.sessions.SessionExportSupport
 import app.hapi.companion.feature.settings.isOwnerNamespace
 import app.hapi.companion.feature.telemetry.TelemetryService
+import app.hapi.companion.feature.toasts.HubNoticeSource
+import app.hapi.companion.feature.toasts.HubToasts
 import app.hapi.data.HubSession
 import app.hapi.data.clock.HubClock
 import app.hapi.data.auth.AuthEvents
@@ -54,7 +59,6 @@ import app.hapi.data.store.UsageQuotaStore
 import app.hapi.data.store.WindowSnapshots
 import app.hapi.protocol.wire.FeaturesResponse
 import app.hapi.protocol.wire.HubSettings
-import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.TelemetryDeviceWire
 import app.hapi.protocol.wire.TelemetryLevel
 import app.hapi.protocol.wire.UpdateFeaturesRequest
@@ -66,7 +70,9 @@ import coil.decode.SvgDecoder
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -77,11 +83,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -127,13 +130,13 @@ class HubGraph(
      * reading and aged with another cannot happen (see `MonotonicClock` property 2).
      *
      * It is a boot uptime in milliseconds that counts through deep sleep
-     * ([app.hapi.data.clock.MonotonicClock] — `SystemClock.elapsedRealtime()`, not
+     * ([app.hapi.data.clock.MonotonicClock] — the framework's deep-sleep-aware uptime, not
      * `System.nanoTime()`, which stops while the CPU sleeps and would make a night in
      * Doze look like a few minutes of background time).
      *
      * **Required, with no default.** It used to default to
      * `System.nanoTime() / 1_000_000`: a *second* monotonic domain at the assembly
-     * point, so [hubClock] (whose own default read `elapsedRealtime`) aged samples in
+     * point, so [hubClock] (whose default read the framework uptime) aged samples in
      * one domain while this class measured background time in the other. And the
      * mockable `android.jar` answers `0` for an inherited Android reading in a JVM test
      * (which is what `unitTests.isReturnDefaultValues` used to allow — it is gone from
@@ -150,8 +153,16 @@ class HubGraph(
     private val sessionSnapshotDebounceMs: Long = JsonSnapshotStore.DEFAULT_DEBOUNCE_MS,
 ) : Closeable {
 
+    /** Monotonically increasing identity for this graph instance (distinguishes same-URL re-pairs). */
+    val instanceId: Long = nextInstanceId.incrementAndGet()
+
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        runCatching { Log.w("HubGraph", "Uncaught coroutine failure", throwable) }
+        CrashLogStore.recordNonFatal("HubGraph", throwable)
+    }
+
     /** Child of nothing on purpose: cancelled explicitly in [close]. */
-    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeExceptionHandler)
 
     private val normalizedPrimaryUrl: String = HubUrls.normalize(hubUrl) ?: hubUrl.trimEnd('/')
 
@@ -201,6 +212,8 @@ class HubGraph(
     val networkProfileMonitor: NetworkProfileMonitor = NetworkProfileMonitor()
 
     private val sseTransport: OkHttpSseTransport = OkHttpSseTransport()
+    private val noticeSource = HubNoticeSource()
+    internal val foregroundNotices = noticeSource.events
 
     /**
      * Shared WebSocket client for `/terminal` & agent-terminal Socket.IO
@@ -233,7 +246,10 @@ class HubGraph(
             }
         },
         // The pipe's heartbeats are the clock's samples while no REST read is in flight.
-        onHeartbeatTimestamp = { timestamp -> hubClock.observe(timestamp) },
+        onHeartbeatTimestamp = { key, timestamp ->
+            hubClock.observe(timestamp)
+            if (key == SseSubscriptionKey.Global) noticeSource.onHeartbeat(timestamp)
+        },
     )
 
     private val mutableLifecycleForeground = MutableStateFlow(true)
@@ -286,7 +302,13 @@ class HubGraph(
     )
 
     /** Usage quota cache + hub setting (agentQuotaAutoRefresh), per Web stale times. */
-    val usageQuotaStore: UsageQuotaStore = UsageQuotaStore(session.api, scope, nowMs)
+    val usageQuotaStore: UsageQuotaStore = UsageQuotaStore(
+        scope = scope,
+        loadQuotas = session.api::getUsageQuotas,
+        loadHubSettings = session.api::getHubSettings,
+        updateHubSettings = session.api::updateHubSettings,
+        nowMs = nowMs,
+    )
 
     /**
      * Per-session scratchlist cache (B-M4d), refetched when a session patch
@@ -306,7 +328,9 @@ class HubGraph(
         return session.api.getAgentModelConfig().machines.associate { it.machineId to it.state }
     }
 
-    private val readNamespace = credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    private val readNamespace = runCatching {
+        credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    }.getOrNull()
     val lastSeenStore: LastSeenStore = LastSeenStore(scope, snapshotDir, namespace = readNamespace)
 
     private fun configureReadState() {
@@ -383,14 +407,14 @@ class HubGraph(
         scope = scope,
     )
 
-    private val mutableToasts = MutableSharedFlow<SyncEvent.Toast>(extraBufferCapacity = 16)
+    internal fun noticeSessionSummary(sessionId: String) =
+        sessionStore.sessions.value.firstOrNull { it.id == sessionId }
 
-    /**
-     * Hub-pushed in-app toasts (never replayed, no id); collected by
-     * `AppToasts` into the app's strip of toasts, and touched they open the
-     * session they are about (web `handleToast` + `ToastContainer`).
-     */
-    val toasts: SharedFlow<SyncEvent.Toast> = mutableToasts.asSharedFlow()
+    internal fun resolveNoticeRequest(destination: HubToasts.Destination): String? = HubToasts.resolveRequest(
+        destination,
+        sessionStore.currentDetail(destination.sessionId),
+        noticeSessionSummary(destination.sessionId),
+    )
 
     /**
      * Global connection banner state (slice C-①): reconnecting/syncing notice
@@ -559,7 +583,9 @@ class HubGraph(
         machines = machineStore,
         scope = scope,
         messageWindows = messageWindows,
-        onToastEvent = { mutableToasts.tryEmit(it) },
+        onToastEvent = noticeSource::onToast,
+        onGlobalMessageReceived = noticeSource::onMessage,
+        onGlobalResume = noticeSource::onHandshake,
         onHandshakeEvent = visibilityReporter::onHandshake,
         onResyncEvent = connectionChrome::onResyncEvent,
         tasks = sessionTasks,
@@ -592,11 +618,14 @@ class HubGraph(
                 wentBackgroundAt != null && nowMs() - wentBackgroundAt > BACKGROUND_EVICT_THRESHOLD_MS
             }
         }
+        noticeSource.setForeground(foreground, hubClock.hubNowMs)
         mutableLifecycleForeground.value = foreground
         if (shouldEvict) {
             // After >30s in background/Doze, mobile NATs may have silently
-            // dropped idle TCP mappings; evict before waking SSE/REST.
-            evictAllConnectionPools()
+            // dropped idle TCP mappings; evict off the main thread before waking SSE/REST.
+            scope.launch(Dispatchers.IO) {
+                runCatching { evictAllConnectionPools() }
+            }
         }
         sseEngine.setLifecycleForeground(foreground)
         visibilityReporter.setForeground(foreground)
@@ -681,20 +710,22 @@ class HubGraph(
     val composerDraftSnapshots: ComposerDraftSnapshots = ComposerDraftSnapshots()
 
     override fun close() {
-        networkMonitor.close()
-        endpointRouter.close()
-        lastSeenStore.shutdown()
-        abortedSends.stop()
-        scope.cancel()
-        sseTransport.close()
-        terminalHttpClient.dispatcher.cancelAll()
-        terminalHttpClient.dispatcher.executorService.shutdown()
-        terminalHttpClient.connectionPool.evictAll()
-        imageLoader.shutdown()
-        session.close()
+        runCatching { networkMonitor.close() }
+        runCatching { endpointRouter.close() }
+        runCatching { lastSeenStore.shutdown() }
+        runCatching { abortedSends.stop() }
+        runCatching { scope.cancel() }
+        runCatching { sseTransport.close() }
+        runCatching { terminalHttpClient.dispatcher.cancelAll() }
+        runCatching { terminalHttpClient.dispatcher.executorService.shutdown() }
+        runCatching { terminalHttpClient.connectionPool.evictAll() }
+        runCatching { imageLoader.shutdown() }
+        runCatching { session.close() }
     }
 
     private companion object {
+        val nextInstanceId = AtomicLong(0L)
+
         const val BACKGROUND_EVICT_THRESHOLD_MS: Long = 30_000L
 
         /** Web `HappyThread` hub-settings cadence (`refetchInterval: 30_000`). */
@@ -744,8 +775,10 @@ class SessionTokenProvider(
     override suspend fun freshToken(forceRefresh: Boolean): String? {
         if (forceRefresh) {
             withContext(Dispatchers.IO) {
-                credentialStore.get(session.hubUrl)?.let { credentials ->
-                    credentialStore.set(credentials.copy(jwt = null, jwtObtainedAtMs = null))
+                runCatching {
+                    credentialStore.get(session.hubUrl)?.let { credentials ->
+                        credentialStore.set(credentials.copy(jwt = null, jwtObtainedAtMs = null))
+                    }
                 }
             }
             session.authenticator.clearCachedJwt()

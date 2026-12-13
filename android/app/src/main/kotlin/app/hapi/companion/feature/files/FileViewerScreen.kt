@@ -2,6 +2,12 @@ package app.hapi.companion.feature.files
 
 import android.annotation.SuppressLint
 import android.icu.text.BreakIterator
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -46,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.ui.components.DownloadGlyph
@@ -81,6 +89,7 @@ import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.HapiToastWords
 import app.hapi.companion.ui.components.LocalHapiToasts
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.WebDialogScrim
 import app.hapi.companion.ui.components.DiffTextSize
 import app.hapi.companion.ui.components.VirtualizedDiffList
 import app.hapi.companion.ui.components.ZoomableImage
@@ -96,6 +105,7 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -715,6 +725,7 @@ internal fun HtmlFilePreview(
             onDismissRequest = close,
             properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
         ) {
+            WebDialogScrim()
             Surface(Modifier.fillMaxSize().testTag("file-html-${target.name.lowercase()}")) {
                 if (target == HtmlPresentation.Window) {
                     Scaffold(
@@ -822,62 +833,134 @@ internal object HtmlPreviewPolicy {
 private fun blockedResourceResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
+/**
+ * [WebViewClient] for the sandboxed HTML file preview: enforces
+ * [HtmlPreviewPolicy] and handles WebView renderer termination gracefully so
+ * backgrounded renderer eviction never crashes the app process.
+ */
+internal class HtmlPreviewWebViewClient(
+    private val onProcessGone: () -> Unit = {},
+) : WebViewClient() {
+    private val notified = AtomicBoolean(false)
+
+    /**
+     * External links are intercepted; the preview is a dead-end
+     * by design (see [HtmlPreviewPolicy.blocksNavigation]) — a
+     * previewed page can never navigate the app away.
+     */
+    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+        HtmlPreviewPolicy.blocksNavigation(request?.url?.toString())
+
+    /** Every sub-resource passes the allowlist; anything else gets an empty body. */
+    override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?,
+    ): WebResourceResponse? =
+        if (HtmlPreviewPolicy.allowsResource(request?.url?.toString())) null
+        else blockedResourceResponse()
+
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        if (view != null) {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            runCatching { view.stopLoading() }
+            runCatching { view.destroy() }
+        }
+        if (notified.compareAndSet(false, true)) {
+            onProcessGone()
+        }
+        return true
+    }
+}
+
 @Suppress("DEPRECATION")
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun HtmlPreviewWebView(html: String, modifier: Modifier = Modifier) {
-    // Key the actual view to the source. Ordinary screen recompositions must not rerun scripts.
-    key(html) {
+    var recoveryAttempt by remember(html) { mutableIntStateOf(0) }
+    var degraded by remember(html) { mutableStateOf(false) }
+
+    if (degraded) {
+        Box(
+            modifier = modifier.clickable {
+                degraded = false
+                recoveryAttempt += 1
+            },
+        ) {
+            HintBlock(stringResource(R.string.files_viewer_read_failed))
+        }
+        return
+    }
+
+    // Key the actual view to the source + recovery generation. Ordinary screen
+    // recompositions must not rerun scripts, while renderer eviction cleanly
+    // mounts a replacement WebView once before degrading to a clickable fallback.
+    key(html, recoveryAttempt) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.WHITE)
-                    settings.apply {
-                        javaScriptEnabled = true
-                        javaScriptCanOpenWindowsAutomatically = false
-                        setSupportMultipleWindows(false)
-                        // No local-file / provider access, and no file-URL origin
-                        // privileges on top of that (implied by the line above,
-                        // stated anyway — the preview only ever holds a string).
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        setAllowFileAccessFromFileURLs(false)
-                        setAllowUniversalAccessFromFileURLs(false)
-                        // Remote sub-resources are part of the web's preview
-                        // contract (`<img src="https://…">`, a CDN stylesheet),
-                        // so the blanket network block is gone — the allowlist in
-                        // [HtmlPreviewPolicy] now decides request by request.
-                        blockNetworkLoads = false
-                        // https-only documents (base URL below) never upgrade a
-                        // cleartext sub-resource into the preview.
-                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        domStorageEnabled = false
-                        databaseEnabled = false
-                        setSupportZoom(true)
-                        builtInZoomControls = true
-                        displayZoomControls = false
+                runCatching {
+                    WebView(ctx).apply {
+                        val webView = this
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            javaScriptCanOpenWindowsAutomatically = false
+                            setSupportMultipleWindows(false)
+                            // No local-file / provider access, and no file-URL origin
+                            // privileges on top of that (implied by the line above,
+                            // stated anyway — the preview only ever holds a string).
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            setAllowFileAccessFromFileURLs(false)
+                            setAllowUniversalAccessFromFileURLs(false)
+                            // Remote sub-resources are part of the web's preview
+                            // contract (`<img src="https://…">`, a CDN stylesheet),
+                            // so the blanket network block is gone — the allowlist in
+                            // [HtmlPreviewPolicy] now decides request by request.
+                            blockNetworkLoads = false
+                            // https-only documents (base URL below) never upgrade a
+                            // cleartext sub-resource into the preview.
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            domStorageEnabled = false
+                            databaseEnabled = false
+                            setSupportZoom(true)
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                        }
+                        webViewClient = HtmlPreviewWebViewClient(
+                            onProcessGone = {
+                                val recover = Runnable {
+                                    if (recoveryAttempt < 1) {
+                                        recoveryAttempt += 1
+                                    } else {
+                                        degraded = true
+                                    }
+                                }
+                                if (webView.isAttachedToWindow) {
+                                    webView.post(recover)
+                                } else {
+                                    Handler(Looper.getMainLooper()).post(recover)
+                                }
+                            },
+                        )
+                        loadDataWithBaseURL("https://hapi-preview.invalid/", html, "text/html", "utf-8", null)
                     }
-                    webViewClient = object : WebViewClient() {
-                        /**
-                         * External links are intercepted; the preview is a dead-end
-                         * by design (see [HtmlPreviewPolicy.blocksNavigation]) — a
-                         * previewed page can never navigate the app away.
-                         */
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
-                            HtmlPreviewPolicy.blocksNavigation(request?.url?.toString())
-
-                        /** Every sub-resource passes the allowlist; anything else gets an empty body. */
-                        override fun shouldInterceptRequest(
-                            view: WebView?, request: WebResourceRequest?,
-                        ): WebResourceResponse? =
-                            if (HtmlPreviewPolicy.allowsResource(request?.url?.toString())) null
-                            else blockedResourceResponse()
-                    }
-                    loadDataWithBaseURL("https://hapi-preview.invalid/", html, "text/html", "utf-8", null)
+                }.getOrElse { error ->
+                    runCatching { Log.e("FileViewerScreen", "Failed to create HtmlPreviewWebView", error) }
+                    CrashLogStore.recordNonFatal("FileViewerScreen.HtmlPreviewWebView", error)
+                    Handler(Looper.getMainLooper()).post { degraded = true }
+                    View(ctx)
                 }
             },
-            onRelease = { view -> view.destroy() },
+            update = { view ->
+                view as? WebView ?: return@AndroidView
+            },
+            onRelease = { view ->
+                val webView = view as? WebView ?: return@AndroidView
+                runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                runCatching { webView.stopLoading() }
+                runCatching { webView.destroy() }
+            },
         )
     }
 }

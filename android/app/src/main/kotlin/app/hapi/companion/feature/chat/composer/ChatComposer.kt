@@ -1,12 +1,25 @@
 package app.hapi.companion.feature.chat.composer
 
+import android.graphics.RuntimeShader
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
@@ -45,11 +58,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ripple
 import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,9 +75,18 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -97,11 +122,15 @@ import app.hapi.companion.ui.components.HapiActionMenuGap
 import app.hapi.companion.ui.components.HapiActionMenuHeading
 import app.hapi.companion.ui.components.HapiActionMenuItem
 import app.hapi.companion.ui.components.HapiActionMenuRow
+import app.hapi.companion.ui.components.WebDialogScrim
 import app.hapi.companion.ui.components.ZoomableImage
 import app.hapi.companion.ui.components.ZoomableImageContent
 import app.hapi.companion.ui.components.ZoomableImageViewerDialog
+import app.hapi.companion.ui.components.rememberLoopFraction
+import app.hapi.companion.ui.components.rememberReducedMotion
 import app.hapi.companion.ui.components.rememberSpinnerTurns
 import app.hapi.companion.ui.components.softShadow
+import kotlin.coroutines.cancellation.CancellationException
 import app.hapi.companion.feature.chat.LocalComposerSendError
 import app.hapi.companion.feature.chat.sendErrorRing
 import app.hapi.companion.feature.chat.ComposerUiState
@@ -112,6 +141,7 @@ import app.hapi.companion.feature.chat.attachments.rememberChipThumbnail
 import app.hapi.companion.feature.settings.ComposerEnterBehavior
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.HapiNoteGlyph
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.HapiPalette
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
@@ -494,6 +524,23 @@ internal fun ChatComposer(
                 // web `sendError ? 'ring-1 ring-red-500' : ''`: while the line about a send it could
                 // not make stands over it, the card has a 1px red ring — outside its edge, taking no
                 // room, as a box-shadow ring does.
+                // When the model is actively thinking (and no send error is active), a 1.5dp
+                // aurora stroke sweeps softly along the card edge (AGSL on API 33+, linear gradient
+                // fallback below / under Robolectric, static under reduced motion).
+                val sendError = LocalComposerSendError.current
+                val showThinkingAurora = status.thinking && !sendError
+                val auroraPhase = if (showThinkingAurora) {
+                    rememberLoopFraction(label = "composer-thinking-aurora", periodMillis = 2_800)
+                } else {
+                    0f
+                }
+                val auroraShader = remember(showThinkingAurora) {
+                    if (showThinkingAurora) createComposerAuroraShader() else null
+                }
+                val isDarkTheme = MaterialTheme.hapi.isDark
+                val auroraColorA = HapiPalette.blue500.copy(alpha = if (isDarkTheme) 0.80f else 0.68f)
+                val auroraColorB = HapiPalette.sky500.copy(alpha = if (isDarkTheme) 0.72f else 0.56f)
+                val auroraColorC = Color(0xFF7C3AED).copy(alpha = if (isDarkTheme) 0.68f else 0.50f)
                 Surface(
                     color = composerSurface,
                     shape = ComposerCardShape,
@@ -504,8 +551,20 @@ internal fun ChatComposer(
                         .then(if (expanded) Modifier.weight(1f) else Modifier)
                         .then(if (onCardHeightChanged != null) Modifier.onSizeChanged { onCardHeightChanged(it.height) } else Modifier)
                         .then(
-                            if (LocalComposerSendError.current) Modifier.sendErrorRing(ComposerCornerRadius)
-                            else Modifier,
+                            when {
+                                sendError -> Modifier.sendErrorRing(ComposerCornerRadius)
+                                showThinkingAurora -> Modifier.drawWithCache {
+                                    composerThinkingAuroraBorder(
+                                        cornerRadius = ComposerCornerRadius,
+                                        phaseProvider = { auroraPhase },
+                                        shader = auroraShader,
+                                        colorA = auroraColorA,
+                                        colorB = auroraColorB,
+                                        colorC = auroraColorC,
+                                    )
+                                }
+                                else -> Modifier
+                            },
                         ),
                 ) {
                     Column(if (expanded) Modifier.fillMaxSize() else Modifier.animateContentSize()) {
@@ -923,11 +982,13 @@ internal fun ChatComposer(
                                 onSend = { submit() },
                                 onSendSteer = { submit(steer = true) },
                                 onAbort = onAbort,
-                                // Both sit on the card's bottom edge, level with the
-                                // toolbar row above it, where the thumb already is.
+                                // Outer 48dp touch box sits flush on the card's bottom edge
+                                // (bottom = 0.dp); the centered 34dp visual capsule shares the
+                                // exact 24dp midline of the 32dp toolbar circles and never
+                                // intrudes into the text input band above.
                                 modifier = Modifier
                                     .align(Alignment.Bottom)
-                                    .padding(end = 8.dp, bottom = 8.dp),
+                                    .padding(end = 8.dp, bottom = 0.dp),
                             )
                         }
                     }
@@ -940,8 +1001,9 @@ internal fun ChatComposer(
         // A window of its own: the composer is hosted in the chat page's bottom bar,
         // and only a window can cover the conversation the way the web's
         // `max-sm:fixed max-sm:inset-x-0 max-sm:top-0` shell does. The system's back
-        // gesture cancels it (`onDismissRequest`); Escape closes it here, and again
-        // in the editor itself, where a hardware keyboard's keys arrive first.
+        // gesture cancels it (`onDismissRequest` / `PredictiveBackHandler`); Escape
+        // closes it here, and again in the editor itself, where a hardware keyboard's
+        // keys arrive first.
         Dialog(
             onDismissRequest = { isExpanded = false },
             properties = DialogProperties(
@@ -950,7 +1012,40 @@ internal fun ChatComposer(
                 decorFitsSystemWindows = false,
             ),
         ) {
-            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+            WebDialogScrim()
+            var backProgress by remember { mutableFloatStateOf(0f) }
+            val reducedMotion = rememberReducedMotion()
+            if (LocalOnBackPressedDispatcherOwner.current != null) {
+                PredictiveBackHandler(enabled = true) { progress ->
+                    try {
+                        progress.collect { event ->
+                            backProgress = event.progress.coerceIn(0f, 1f)
+                        }
+                        backProgress = 0f
+                        isExpanded = false
+                    } catch (_: CancellationException) {
+                        backProgress = 0f
+                    }
+                }
+            }
+            val effectiveProgress = if (reducedMotion) 0f else backProgress
+            val backShape = if (effectiveProgress > 0f) {
+                RoundedCornerShape((effectiveProgress * 24f).dp)
+            } else {
+                RectangleShape
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                shape = backShape,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val scale = 1f - effectiveProgress * 0.08f
+                        scaleX = scale
+                        scaleY = scale
+                        translationY = effectiveProgress * 28.dp.toPx()
+                    },
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -978,32 +1073,110 @@ private val ComposerCornerRadius = 20.dp
 private val ComposerCardShape = RoundedCornerShape(ComposerCornerRadius)
 
 /**
- * The primary action's measures (P7c): the web's 64dp width, and a height that
- * does not follow the card — 48dp, the smallest tap target the platform's
- * guidance allows, so the send key never grows into a slab under a tall draft.
+ * The primary action's measures: a 56×34 CircleShape visual capsule centered
+ * inside a 56×48 touch target flush with the card's bottom edge. The 34dp pill
+ * keeps a crisp ~47% glyph proportion (16dp icon) and shares the 24dp vertical
+ * midline of the 32dp toolbar circles while guaranteeing a full 48dp hit box.
  */
-private val ComposerPrimaryWidth = 64.dp
-private val ComposerPrimaryHeight = 48.dp
+private val ComposerPrimaryWidth = 56.dp
+private val ComposerPrimaryTouchHeight = 48.dp
+private val ComposerPrimaryCapsuleHeight = 34.dp
 
 /**
- * The round Send that sits beside the primary while a take records — a capsule
- * now (P7c). Two shapes were on the table:
- *
- * - **an ellipse** (`CircleShape`, what the web draws: `h-8 w-8 rounded-full`):
- *   a 32dp disc, 16dp of target — under the 48dp a thumb is promised, and
- *   visually a *status* dot rather than a button, which is exactly what the
- *   stop mark it stands beside already looks like;
- * - **a capsule** (`RoundedCornerShape(ComposerCornerRadius)`, the composer
- *   card's own 20dp): the same corner language as the card and the primary it
- *   sits next to, and — at 56×48 — 8dp less wide than the primary, so it still
- *   reads as the smaller, secondary way to send.
- *
- * The capsule wins: in a row of two sends, the shape has to say "same
- * family, less weight", and a disc says "indicator". Its box is the target, so
- * the tap area is the 56×48, not the glyph.
+ * The secondary Send beside Stop while dictation records: a 46×34 CircleShape
+ * visual capsule centered inside a 48×48 touch target, matching the primary's
+ * 34dp pill height and 24dp vertical midline.
  */
-private val ComposerSecondarySendWidth = 56.dp
-private val ComposerSecondarySendHeight = 48.dp
+private val ComposerSecondarySendWidth = 46.dp
+private val ComposerSecondarySendTouchWidth = 48.dp
+private val ComposerSecondarySendTouchHeight = 48.dp
+private val ComposerSecondarySendCapsuleHeight = 34.dp
+
+/**
+ * Self-contained AGSL shader for the thinking aurora edge stroke (API 33+).
+ * Falls back cleanly to a linear gradient on older APIs or under Robolectric.
+ */
+private const val COMPOSER_AURORA_AGSL = """
+uniform float2 iResolution;
+uniform float iTime;
+uniform half4 iColorA;
+uniform half4 iColorB;
+uniform half4 iColorC;
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / max(iResolution, float2(1.0));
+    float phase = iTime * 6.2831853;
+    float w1 = 0.5 + 0.5 * sin(uv.x * 4.2 + uv.y * 2.4 - phase);
+    float w2 = 0.5 + 0.5 * cos(uv.x * 2.8 - uv.y * 3.6 + phase * 0.75);
+    half4 ab = mix(iColorA, iColorB, half(w1));
+    return mix(ab, iColorC, half(w2 * 0.6));
+}
+"""
+
+private fun createComposerAuroraShader(): Any? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+    return runCatching { RuntimeShader(COMPOSER_AURORA_AGSL) }.getOrNull()
+}
+
+private fun CacheDrawScope.composerThinkingAuroraBorder(
+    cornerRadius: Dp,
+    phaseProvider: () -> Float,
+    shader: Any?,
+    colorA: Color,
+    colorB: Color,
+    colorC: Color,
+): DrawResult {
+    val strokeWidth = 1.5.dp.toPx()
+    val inset = strokeWidth / 2f
+    val radiusPx = (cornerRadius.toPx() - inset).coerceAtLeast(0f)
+    val corner = CornerRadius(radiusPx, radiusPx)
+    val stroke = Stroke(width = strokeWidth)
+    val rectTopLeft = Offset(inset, inset)
+    val rectSize = Size(
+        (size.width - strokeWidth).coerceAtLeast(0f),
+        (size.height - strokeWidth).coerceAtLeast(0f),
+    )
+    return onDrawWithContent {
+        drawContent()
+        val phase = phaseProvider()
+        val brush = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader is RuntimeShader) {
+            runCatching {
+                shader.setFloatUniform("iResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+                shader.setFloatUniform("iTime", phase)
+                shader.setFloatUniform("iColorA", colorA.red, colorA.green, colorA.blue, colorA.alpha)
+                shader.setFloatUniform("iColorB", colorB.red, colorB.green, colorB.blue, colorB.alpha)
+                shader.setFloatUniform("iColorC", colorC.red, colorC.green, colorC.blue, colorC.alpha)
+                ShaderBrush(shader)
+            }.getOrNull()
+        } else {
+            null
+        } ?: run {
+            val shift = size.width * (phase - 0.5f) * 1.4f
+            Brush.linearGradient(
+                colors = listOf(colorA, colorB, colorC, colorA),
+                start = Offset(shift, 0f),
+                end = Offset(shift + size.width, size.height),
+            )
+        }
+        drawRoundRect(
+            brush = brush,
+            topLeft = rectTopLeft,
+            size = rectSize,
+            cornerRadius = corner,
+            style = stroke,
+        )
+    }
+}
+
+private fun performSendConfirmHaptic(view: View) {
+    runCatching {
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        view.performHapticFeedback(constant)
+    }
+}
 
 /** The collapsed editor's ceiling: six lines, then it scrolls inside itself. */
 private const val DEFAULT_COMPOSER_MAX_LINES = 6
@@ -1639,23 +1812,30 @@ private fun ScratchlistModeHint(modifier: Modifier = Modifier) {
 
 // -------------------------------------------------------- slash dropdown --
 
-private val PopupShape = RoundedCornerShape(16.dp)
+private val PopupCornerRadius = 22.dp
+private val PopupShape = RoundedCornerShape(PopupCornerRadius)
 
-/** Suggestion popup chrome (iOS: composer surface, 16pt corners, soft shadow). */
+/** Suggestion popup chrome (Qoder floating surface: dialogBg, 22dp corners, subtle rim, soft diffuse shadow). */
 @Composable
 private fun SuggestionPopup(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val fill = MaterialTheme.hapi.composerSurface
+    val tokens = MaterialTheme.hapiTokens
+    val fill = tokens.dialogBg
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Surface(
         color = fill,
         shape = PopupShape,
-        border = BorderStroke(0.5.dp, MaterialTheme.hapi.divider),
-        // iOS popup: black 6%, 6pt blur, 2pt down.
+        border = BorderStroke(0.5.dp, subtleRim),
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (MaterialTheme.hapi.isDark) Modifier
-                else Modifier.drawWithCache { softShadow(fill, 16.dp, Color.Black.copy(alpha = 0.06f), blur = 6.dp) },
-            ),
+            .drawWithCache {
+                softShadow(
+                    fill = fill,
+                    cornerRadius = PopupCornerRadius,
+                    shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.32f else 0.08f),
+                    blur = 14.dp,
+                    offsetY = 4.dp,
+                )
+            },
         content = content,
     )
 }
@@ -1922,46 +2102,88 @@ private fun MicButton(onToggle: () -> Unit) {
 }
 
 /**
- * The second Send beside a Stop (web `ComposerButtons.tsx`'s round
- * `dictationCanDirectSend` button, P7c): a 56×48 capsule on the composer
- * card's own 20dp corner, in the theme's primary pair (`bg-black text-white`),
- * with the web's 16px arrow. It keeps the web's 4dp gap before the primary and
- * sits on the same bottom edge, so the two read as one control cluster; the
- * whole capsule is the target, which is the 48dp the platform asks for (the
- * web's 32dp disc was under it).
+ * The secondary Send beside Stop while a take records: a 46×34 CircleShape
+ * visual capsule centered inside a 48×48 touch target flush with the card's
+ * bottom edge, so the hit box stays >= 48dp while the ripple stays strictly
+ * clipped inside the 34dp pill.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposerSecondarySend(onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
     val label = stringResource(R.string.chat_composer_send)
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && enabled && !reducedMotion) 0.94f else 1f,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 620f),
+        label = "composer-secondary-send-scale",
+    )
+    val launchScale = remember { Animatable(1f) }
+    var launchTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(launchTick, reducedMotion) {
+        if (launchTick == 0 || reducedMotion) {
+            if (launchScale.value != 1f) launchScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        launchScale.snapTo(0.84f)
+        launchScale.animateTo(
+            targetValue = 1f,
+            animationSpec = BerryDesign.sendBubbleSpring(),
+        )
+    }
     Box(
         contentAlignment = Alignment.BottomCenter,
         modifier = modifier
             .testTag("composer-dictation-send")
-            .padding(end = 4.dp, bottom = 8.dp),
+            .padding(end = 4.dp, bottom = 0.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .width(ComposerSecondarySendWidth)
-                .height(ComposerSecondarySendHeight)
-                .clip(RoundedCornerShape(ComposerCornerRadius))
-                .background(tokens.button)
-                .graphicsLayer { alpha = if (enabled) 1f else DisabledOpacity }
-                .combinedClickable(enabled = enabled, onClick = onClick)
+                .width(ComposerSecondarySendTouchWidth)
+                .height(ComposerSecondarySendTouchHeight)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = {
+                        performSendConfirmHaptic(view)
+                        if (!reducedMotion) launchTick++
+                        onClick()
+                    },
+                )
                 .semantics(mergeDescendants = true) {
                     contentDescription = label
                     role = Role.Button
                     if (!enabled) disabled()
                 },
         ) {
-            Icon(
-                imageVector = HapiIcons.Send,
-                contentDescription = null,
-                tint = tokens.buttonText,
-                modifier = Modifier.size(16.dp),
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .testTag("composer-dictation-send-capsule")
+                    .width(ComposerSecondarySendWidth)
+                    .height(ComposerSecondarySendCapsuleHeight)
+                    .graphicsLayer {
+                        val combinedScale = pressScale * launchScale.value
+                        alpha = if (enabled) 1f else DisabledOpacity
+                        scaleX = combinedScale
+                        scaleY = combinedScale
+                    }
+                    .clip(CircleShape)
+                    .background(tokens.button)
+                    .indication(interactionSource, ripple()),
+            ) {
+                Icon(
+                    imageVector = HapiIcons.Send,
+                    contentDescription = null,
+                    tint = tokens.buttonText,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -2109,18 +2331,48 @@ private fun PrimaryActionButton(
         ComposerPrimaryFace.Sending, ComposerPrimaryFace.Disabled -> null
     }
 
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && onTap != null && !reducedMotion) 0.94f else 1f,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 620f),
+        label = "composer-primary-scale",
+    )
+    val launchScale = remember { Animatable(1f) }
+    var launchTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(launchTick, reducedMotion) {
+        if (launchTick == 0 || reducedMotion) {
+            if (launchScale.value != 1f) launchScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        launchScale.snapTo(0.84f)
+        launchScale.animateTo(
+            targetValue = 1f,
+            animationSpec = BerryDesign.sendBubbleSpring(),
+        )
+    }
+
     Box(modifier) {
+        // Outer 56x48 touch target: indication = null so the 48dp hit box never paints a grey rectangle.
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .width(ComposerPrimaryWidth)
-                .height(ComposerPrimaryHeight)
-                .clip(RoundedCornerShape(ComposerCornerRadius))
-                .background(fill)
+                .height(ComposerPrimaryTouchHeight)
                 .testTag("composer-primary")
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
                     enabled = onTap != null,
-                    onClick = { onTap?.invoke() },
+                    onClick = {
+                        if (face == ComposerPrimaryFace.Send || face == ComposerPrimaryFace.ScratchlistSend) {
+                            performSendConfirmHaptic(view)
+                            if (!reducedMotion) launchTick++
+                        }
+                        onTap?.invoke()
+                    },
                     // Steering cannot coexist with the park routing (the web
                     // interceptor runs before any intent handling), nor with
                     // a take in flight (web: the dictation branch reads `intent === 'default'`).
@@ -2136,19 +2388,36 @@ private fun PrimaryActionButton(
                     if (onTap == null) disabled()
                 },
         ) {
-            when (face) {
-                ComposerPrimaryFace.Sending -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = onFill)
-                ComposerPrimaryFace.DictationBusy, ComposerPrimaryFace.VoiceConnecting ->
-                    // web `LoadingIcon`: 16px, two arcs, spinning.
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = onFill)
-                // web `VoiceAssistantIcon`: the toolbar mic's own glyph, at its 18px.
-                ComposerPrimaryFace.Microphone -> Icon(HapiIcons.VoiceAssistant, contentDescription = null, tint = onFill, modifier = Modifier.size(18.dp))
-                // web `StopIcon` — the recording take's and the voice call's alike.
-                ComposerPrimaryFace.DictationRecording, ComposerPrimaryFace.VoiceConnected ->
-                    Icon(HapiIcons.Stop, contentDescription = null, tint = onFill, modifier = Modifier.size(16.dp))
-                ComposerPrimaryFace.ScratchlistSend, ComposerPrimaryFace.Send, ComposerPrimaryFace.Disabled ->
-                    // web `SendIcon`: a 16px arrow, stroked at 2.5.
-                    Icon(HapiIcons.Send, contentDescription = null, tint = onFill, modifier = Modifier.size(16.dp))
+            // Inner 56x34 CircleShape visual capsule: ripple is strictly clipped to the pill.
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .testTag("composer-primary-capsule")
+                    .width(ComposerPrimaryWidth)
+                    .height(ComposerPrimaryCapsuleHeight)
+                    .graphicsLayer {
+                        val combinedScale = pressScale * launchScale.value
+                        scaleX = combinedScale
+                        scaleY = combinedScale
+                    }
+                    .clip(CircleShape)
+                    .background(fill)
+                    .indication(interactionSource, ripple()),
+            ) {
+                when (face) {
+                    ComposerPrimaryFace.Sending -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = onFill)
+                    ComposerPrimaryFace.DictationBusy, ComposerPrimaryFace.VoiceConnecting ->
+                        // web `LoadingIcon`: 16px, two arcs, spinning.
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = onFill)
+                    // web `VoiceAssistantIcon`: the toolbar mic's own glyph, at its 18px.
+                    ComposerPrimaryFace.Microphone -> Icon(HapiIcons.VoiceAssistant, contentDescription = null, tint = onFill, modifier = Modifier.size(18.dp))
+                    // web `StopIcon` — the recording take's and the voice call's alike.
+                    ComposerPrimaryFace.DictationRecording, ComposerPrimaryFace.VoiceConnected ->
+                        Icon(HapiIcons.Stop, contentDescription = null, tint = onFill, modifier = Modifier.size(16.dp))
+                    ComposerPrimaryFace.ScratchlistSend, ComposerPrimaryFace.Send, ComposerPrimaryFace.Disabled ->
+                        // web `SendIcon`: a 16px arrow, stroked at 2.5.
+                        Icon(HapiIcons.Send, contentDescription = null, tint = onFill, modifier = Modifier.size(16.dp))
+                }
             }
         }
         if (face == ComposerPrimaryFace.Send) {

@@ -38,12 +38,14 @@ val LocalLineBoxes = staticCompositionLocalOf<TextMeasurer?> { null }
 
 object HapiTypography {
     /**
-     * JetBrains Mono NL (SIL OFL 1.1; license in the font's name table). The
-     * no-ligature cut keeps `!=`/`->` in agent output literal, like SF Mono.
+     * Geist Mono (SIL OFL 1.1; clean modern SF-Mono-inspired developer typeface
+     * with Regular, Medium, and Bold weights for tool commands, code blocks,
+     * inline code, diffs, and terminal output).
      */
     val monoFamily = FontFamily(
-        Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
-        Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
+        Font(R.font.geist_mono_regular, FontWeight.Normal),
+        Font(R.font.geist_mono_medium, FontWeight.Medium),
+        Font(R.font.geist_mono_bold, FontWeight.Bold),
     )
 
     /**

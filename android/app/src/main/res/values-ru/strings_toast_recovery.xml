@@ -1,0 +1,17 @@
+<resources>
+    <string name="toast_recovery_review">Просмотреть уведомления</string>
+    <string name="toast_recovery_open_sessions">Открыть список сеансов</string>
+    <string name="toast_recovery_clear_reminder">Убрать напоминание о новых уведомлениях</string>
+    <plurals name="toast_recovery_more_from_source">
+        <item quantity="one">Поступило ещё %d уведомление. Откройте список сеансов, чтобы проверить ожидающие запросы и результаты задач.</item>
+        <item quantity="few">Поступило ещё %d уведомления. Откройте список сеансов, чтобы проверить ожидающие запросы и результаты задач.</item>
+        <item quantity="many">Поступило ещё %d уведомлений. Откройте список сеансов, чтобы проверить ожидающие запросы и результаты задач.</item>
+        <item quantity="other">Поступило ещё %d уведомления. Откройте список сеансов, чтобы проверить ожидающие запросы и результаты задач.</item>
+    </plurals>
+    <plurals name="toast_recovery_more">
+        <item quantity="one">Поступило ещё %d уведомление. Его подробности здесь больше не отображаются.</item>
+        <item quantity="few">Поступило ещё %d уведомления. Их подробности здесь больше не отображаются.</item>
+        <item quantity="many">Поступило ещё %d уведомлений. Их подробности здесь больше не отображаются.</item>
+        <item quantity="other">Поступило ещё %d уведомления. Их подробности здесь больше не отображаются.</item>
+    </plurals>
+</resources>

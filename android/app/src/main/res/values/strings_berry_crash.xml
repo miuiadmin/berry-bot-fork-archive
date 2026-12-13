@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_crash_title">Last crash log</string>
+    <string name="berry_crash_expand">Show stack trace</string>
+    <string name="berry_crash_collapse">Hide stack trace</string>
+    <string name="berry_crash_copy">Copy</string>
+    <string name="berry_crash_clear">Clear</string>
+    <string name="berry_crash_copied">Crash log copied</string>
+    <string name="berry_crash_cleared">Crash log cleared</string>
+</resources>

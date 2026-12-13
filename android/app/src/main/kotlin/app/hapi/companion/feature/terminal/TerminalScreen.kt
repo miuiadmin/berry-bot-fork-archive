@@ -1,79 +1,80 @@
 package app.hapi.companion.feature.terminal
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.view.WindowCompat
+import app.hapi.companion.ui.theme.hapiTokens
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -81,31 +82,43 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
-import app.hapi.companion.ui.components.HapiAlertDialog
-import app.hapi.companion.ui.components.HapiDialogConfirmButton
-import app.hapi.companion.ui.components.HapiDialogDismissButton
+import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.Text
 import app.hapi.companion.ui.theme.ReadingColumn
+import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-/** Font ladder mirrored from the web `useTerminalFontSize` (sp instead of px). */
-private val TERMINAL_FONT_SIZES = intArrayOf(9, 11, 13, 15, 17)
+/** Two-finger pinch scale thresholds for stepping [TerminalFontSizes]. */
+internal const val TERMINAL_PINCH_STEP_UP = 1.15f
+internal const val TERMINAL_PINCH_STEP_DOWN = 0.87f
 
-/** Connection dot colors mirror the web indicator (emerald / amber / hint). */
-private val TerminalConnectedColor = Color(0xFF10B981)
-private val TerminalConnectingColor = Color(0xFBBF24)
+/** Maps a cumulative pinch scale ratio to a font-step direction, or null if below threshold. */
+internal fun pinchFontStepDirection(cumulativeZoom: Float): Boolean? = when {
+    cumulativeZoom >= TERMINAL_PINCH_STEP_UP -> true
+    cumulativeZoom <= TERMINAL_PINCH_STEP_DOWN -> false
+    else -> null
+}
+
+/** Monospace terminal line style with locked 1.25x line height and disabled font padding. */
+internal fun terminalLineTextStyle(fontSizeSp: Int): TextStyle = TextStyle(
+    fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
+    fontSize = fontSizeSp.sp,
+    lineHeight = (fontSizeSp * 1.25f).sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
 
 /**
- * Interactive remote terminal: monospace grid rendering of the
- * emulator snapshot, connection status chrome, and the web compact-control
- * input area (command box + direct quick-key pages with sticky Ctrl/Alt).
+ * Interactive remote terminal: high-contrast dark monospace grid, compact top bar
+ * with immersive fullscreen / buffer search / centered overflow menu, and a
+ * mobile-first single-row quick-keys accessory bar with expandable drawer.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TerminalScreen(
     viewModel: TerminalViewModel,
@@ -114,169 +127,277 @@ internal fun TerminalScreen(
     onAppendToComposer: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
-    // Web `onExit`: once the view model's 700 ms look at the exited marker has
-    // passed (and nothing revived the terminal meanwhile) the route goes back.
     LaunchedEffect(state.exitReturnDue) {
         if (state.exitReturnDue) onBack()
     }
-    // The grid's selection (P6v), held here because two of the screen's own strips read it: the grid
-    // paints and copies it, and "Selection to agent" quotes it into the composer.
+
     val selection = remember { TerminalSelectionState() }
+    val directInputController = remember { TerminalDirectInputController() }
+    var immersive by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var manualPasteOpen by rememberSaveable { mutableStateOf(false) }
+
+    // Collapsible in-buffer search state.
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeMatchIndex by rememberSaveable { mutableStateOf(0) }
+    var searchJumpSeq by remember { mutableIntStateOf(0) }
+
+    val displayed = selection.frame ?: state.snapshot
+    val searchMatches = remember(displayed, searchOpen, searchQuery) {
+        if (searchOpen && searchQuery.isNotEmpty()) findTerminalMatches(displayed.lines, searchQuery) else emptyList()
+    }
+    val clampedMatchIndex = if (searchMatches.isEmpty()) 0 else activeMatchIndex.coerceIn(0, searchMatches.lastIndex)
+    val activeSearchMatch = searchMatches.getOrNull(clampedMatchIndex)
+    val scrollToLineRequest = remember(activeSearchMatch, searchJumpSeq) {
+        activeSearchMatch?.let { it.lineIndex to searchJumpSeq }
+    }
+
+    // Track the live visible row window reported by TerminalGrid so overflow Copy Visible works.
+    val visibleRangeRef = remember { arrayOf<() -> IntRange>({ 0..displayed.lines.lastIndex.coerceAtLeast(0) }) }
+
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val inputEnabled = state.session.active && state.session.supported && state.status == TerminalStatus.Connected
+    val hasBufferContent = remember(displayed) {
+        displayed.lines.any { line -> line.runs.any { it.text.isNotBlank() } }
+    }
+    val outputDraftLabel = stringResource(R.string.terminal_draft_output_label)
+
+    fun copyFromBuffer(target: TerminalCopyTarget) {
+        val range = visibleRangeRef[0].invoke()
+        val text = terminalCopyText(displayed, target, range.first, range.last) ?: return
+        clipboard.setText(AnnotatedString(text))
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    fun pasteFromClipboard() {
+        if (!inputEnabled) return
+        val read = runCatching { clipboard.getText()?.text }
+        when (terminalPastePlan(read.getOrNull(), read.isFailure)) {
+            TerminalPastePlan.SEND -> {
+                val text = read.getOrNull().orEmpty()
+                if (text.isNotEmpty()) viewModel.write(text)
+            }
+            TerminalPastePlan.IGNORE -> Unit
+            TerminalPastePlan.ASK -> manualPasteOpen = true
+        }
+    }
+
+    TerminalImmersiveSystemBars()
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = TerminalCanvasBackground,
+        contentWindowInsets = WindowInsets(0),
         topBar = {
-            TerminalTopBar(
-                subtitle = state.session.subtitle ?: viewModel.sessionId,
-                status = state.status,
-                fontSizeSp = state.fontSizeSp,
-                onStepFont = viewModel::stepFont,
-                onBack = onBack,
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (!immersive) {
+                    TerminalTopBar(
+                        title = state.session.title,
+                        subtitle = state.session.subtitle ?: viewModel.sessionId,
+                        status = state.status,
+                        searchOpen = searchOpen,
+                        onBack = onBack,
+                        onToggleSearch = {
+                            if (searchOpen) {
+                                searchOpen = false
+                                searchQuery = ""
+                                activeMatchIndex = 0
+                            } else {
+                                searchOpen = true
+                            }
+                        },
+                        onEnterImmersive = { immersive = true },
+                        onOpenMenu = { menuOpen = true },
+                    )
+                }
+                if (searchOpen) {
+                    TerminalSearchBar(
+                        query = searchQuery,
+                        matchCount = searchMatches.size,
+                        activeMatchIndex = clampedMatchIndex,
+                        onQueryChange = { next ->
+                            searchQuery = next
+                            activeMatchIndex = 0
+                            searchJumpSeq++
+                        },
+                        onPrevious = {
+                            if (searchMatches.isNotEmpty()) {
+                                activeMatchIndex = if (clampedMatchIndex <= 0) {
+                                    searchMatches.lastIndex
+                                } else {
+                                    clampedMatchIndex - 1
+                                }
+                                searchJumpSeq++
+                            }
+                        },
+                        onNext = {
+                            if (searchMatches.isNotEmpty()) {
+                                activeMatchIndex = if (clampedMatchIndex >= searchMatches.lastIndex) {
+                                    0
+                                } else {
+                                    clampedMatchIndex + 1
+                                }
+                                searchJumpSeq++
+                            }
+                        },
+                        onClose = {
+                            searchOpen = false
+                            searchQuery = ""
+                            activeMatchIndex = 0
+                        },
+                        modifier = if (immersive) Modifier.statusBarsPadding() else Modifier,
+                    )
+                }
+            }
         },
         bottomBar = {
-            ReadingColumn {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-                    if (onAppendToComposer != null) {
-                        TerminalDraftActions(
-                            snapshot = state.snapshot,
-                            supported = state.session.supported,
-                            selection = selection.text(),
-                            onAppendToComposer = onAppendToComposer,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TerminalChromeSurface),
+            ) {
+                ReadingColumn {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                        TerminalInputArea(
+                            state = state,
+                            onWrite = viewModel::write,
+                            directInputController = directInputController,
+                            onPasteRequest = ::pasteFromClipboard,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    TerminalInputArea(state = state, onWrite = viewModel::write, modifier = Modifier.fillMaxWidth())
                 }
             }
         },
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            TerminalBanners(state = state, onRetry = viewModel::retry)
-            if (state.session.supported) {
-                TerminalGrid(
-                    state = state,
-                    onGridMeasured = viewModel::onGridMeasured,
-                    linksEnabled = true,
-                    // What the web gets by dragging across the xterm canvas: a cross-row selection on
-                    // the grid, beside the strips that copy what is on screen or the whole buffer.
-                    copyActions = true,
-                    selection = selection,
+            Column(modifier = Modifier.fillMaxSize()) {
+                TerminalBanners(state = state, onRetry = viewModel::retry)
+                if (state.session.supported) {
+                    TerminalGrid(
+                        state = state,
+                        onGridMeasured = viewModel::onGridMeasured,
+                        linksEnabled = true,
+                        copyActions = false,
+                        selection = selection,
+                        onQuoteSelection = onAppendToComposer,
+                        onStepFont = viewModel::stepFont,
+                        onCanvasTap = { directInputController.focusAndShowKeyboard() },
+                        searchMatches = searchMatches,
+                        activeSearchMatch = activeSearchMatch,
+                        scrollToLineRequest = scrollToLineRequest,
+                        onVisibleRangeProvider = { provider -> visibleRangeRef[0] = provider },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .then(if (immersive && !searchOpen) Modifier.statusBarsPadding() else Modifier),
+                    )
+                } else {
+                    UnsupportedBody(modifier = Modifier.weight(1f))
+                }
+            }
+
+            if (immersive) {
+                TerminalExitImmersivePill(
+                    onExit = { immersive = false },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                        .align(Alignment.TopEnd)
+                        .then(if (!searchOpen) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = 8.dp, end = 10.dp),
                 )
-            } else {
-                UnsupportedBody(modifier = Modifier.weight(1f))
             }
         }
     }
-}
 
-// ------------------------------------------------------------------ top bar --
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TerminalTopBar(
-    subtitle: String,
-    status: TerminalStatus,
-    fontSizeSp: Int,
-    onStepFont: (up: Boolean) -> Unit,
-    onBack: () -> Unit,
-) {
-    TopAppBar(
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.chat_back))
-            }
-        },
-        title = {
-            Column {
-                Text(stringResource(R.string.terminal_title), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        actions = {
-            TextButton(
-                onClick = { onStepFont(false) },
-                enabled = fontSizeSp > TERMINAL_FONT_SIZES.first(),
-            ) {
-                Text(stringResource(R.string.terminal_font_decrease))
-            }
-            TextButton(
-                onClick = { onStepFont(true) },
-                enabled = fontSizeSp < TERMINAL_FONT_SIZES.last(),
-            ) {
-                Text(stringResource(R.string.terminal_font_increase))
-            }
-            StatusDot(status)
-        },
-    )
-}
-
-/**
- * The connection dot in the top bar — web `ConnectionIndicator` of
- * `terminal.tsx`: a 10px circle carrying `role="status"` and its label.
- *
- * The role is why the label is not merely painted: the state changes on its own
- * (the socket connects, drops, is retried), so a reader who is not looking at
- * the dot has to hear it. Compose has no status role, so the twinned pair is
- * what the web's `role="status" aria-label=…` means here — the node's own
- * content description plus a *polite* live region: the change is announced when
- * the reader is between sentences, and only the label that is current is. One
- * node, one sentence: no second copy of the state is put beside it (a state
- * description with the same words would be read twice, and one with different
- * words would say two things at once).
- */
-@Composable
-internal fun StatusDot(status: TerminalStatus, modifier: Modifier = Modifier) {
-    val (color, labelRes) = when (status) {
-        TerminalStatus.Connected -> TerminalConnectedColor to R.string.terminal_status_connected
-        TerminalStatus.Connecting -> TerminalConnectingColor to R.string.terminal_status_connecting
-        TerminalStatus.Idle, is TerminalStatus.Error ->
-            MaterialTheme.colorScheme.onSurfaceVariant to R.string.terminal_status_offline
+    if (menuOpen) {
+        TerminalOverflowMenuDialog(
+            fontSizeSp = state.fontSizeSp,
+            hasBufferContent = hasBufferContent,
+            canQuoteToChat = state.session.supported,
+            inputEnabled = inputEnabled,
+            canReconnect = state.session.supported && (state.session.active || !state.session.loaded),
+            onStepFont = viewModel::stepFont,
+            onResetFont = viewModel::resetFont,
+            onCopyVisible = { copyFromBuffer(TerminalCopyTarget.VISIBLE) },
+            onCopyBuffer = { copyFromBuffer(TerminalCopyTarget.BUFFER) },
+            onQuoteBuffer = onAppendToComposer?.let { append ->
+                {
+                    terminalBufferText(displayed.lines).takeIf { it.isNotBlank() }?.let { text ->
+                        append(formatTerminalDraft(text, outputDraftLabel))
+                    }
+                }
+            },
+            onPaste = ::pasteFromClipboard,
+            onClearScreen = viewModel::clearScreen,
+            onReconnect = viewModel::retry,
+            onDismiss = { menuOpen = false },
+        )
     }
-    val label = stringResource(labelRes)
-    Box(
-        modifier = modifier
-            .padding(end = 12.dp)
-            .size(10.dp)
-            .background(color, CircleShape)
-            .semantics {
-                contentDescription = label
-                liveRegion = LiveRegionMode.Polite
-            }
-            .testTag(TERMINAL_STATUS_DOT_TAG),
-    )
-}
 
-/** The dot's tag: a reader's test, and the one node a state change is announced from. */
-const val TERMINAL_STATUS_DOT_TAG: String = "terminal-status-dot"
+    if (manualPasteOpen) {
+        TerminalManualPasteDialog(
+            onDismiss = { manualPasteOpen = false },
+            onPaste = { text ->
+                manualPasteOpen = false
+                if (inputEnabled && text.isNotEmpty()) viewModel.write(text)
+            },
+        )
+    }
+}
 
 // ------------------------------------------------------------------ banners --
 
 @Composable
 internal fun TerminalBanners(state: TerminalUiState, onRetry: () -> Unit) {
+    if (!state.session.loaded && state.session.loadError != null) {
+        val message = if (state.session.loadError == TERMINAL_SESSION_LOAD_FAILED_SENTINEL) {
+            stringResource(R.string.berry_terminal_session_load_failed)
+        } else {
+            state.session.loadError
+        }
+        ErrorBanner(
+            text = message,
+            retryLabel = stringResource(R.string.terminal_retry),
+            onRetry = onRetry,
+            tag = "terminal-session-load-error-banner",
+        )
+    }
     if (state.session.loaded && !state.session.active) {
         InfoBanner(text = stringResource(R.string.terminal_inactive))
     }
     if (!state.session.supported) {
-        ErrorBanner(text = stringResource(R.string.terminal_unsupported), retryLabel = null, onRetry = onRetry)
+        ErrorBanner(
+            text = stringResource(R.string.terminal_unsupported),
+            retryLabel = null,
+            onRetry = onRetry,
+        )
     }
     val status = state.status
+    if (status is TerminalStatus.Reconnecting && state.session.supported) {
+        val text = if (status.reason.isBlank()) {
+            stringResource(R.string.berry_terminal_reconnecting_banner)
+        } else {
+            stringResource(R.string.berry_terminal_reconnecting_banner_reason, status.reason)
+        }
+        ReconnectingBanner(
+            text = text,
+            retryLabel = if (state.session.active) stringResource(R.string.berry_terminal_retry_now) else null,
+            onRetry = onRetry,
+        )
+    }
     if (status is TerminalStatus.Error && state.session.supported) {
         ErrorBanner(
             text = terminalErrorText(status.message, stringResource(R.string.terminal_startup_timeout)),
             retryLabel = if (state.session.active) stringResource(R.string.terminal_retry) else null,
             onRetry = onRetry,
+            tag = "terminal-error-banner",
         )
     }
     state.exitInfo?.let { exit -> InfoBanner(text = exitBannerText(exit)) }
@@ -302,8 +423,8 @@ private fun exitBannerText(exit: TerminalExitInfo): String = when {
 @Composable
 private fun InfoBanner(text: String) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = TerminalChromeSurfaceElevated,
+        contentColor = TerminalChromeMuted,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
@@ -315,11 +436,67 @@ private fun InfoBanner(text: String) {
 }
 
 @Composable
-private fun ErrorBanner(text: String, retryLabel: String?, onRetry: () -> Unit) {
+private fun ReconnectingBanner(text: String, retryLabel: String?, onRetry: () -> Unit) {
+    Surface(
+        color = Color(0xFF2B220B),
+        contentColor = TerminalConnectingColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("terminal-reconnecting-banner"),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(TerminalConnectingColor, CircleShape),
+                )
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TerminalConnectingColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp),
+                )
+                if (retryLabel != null) {
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp).testTag("terminal-reconnecting-retry"),
+                    ) {
+                        Text(retryLabel, color = TerminalConnectingColor)
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(TerminalConnectingColor.copy(alpha = 0.25f)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(
+    text: String,
+    retryLabel: String?,
+    onRetry: () -> Unit,
+    tag: String? = null,
+) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -339,12 +516,57 @@ private fun ErrorBanner(text: String, retryLabel: String?, onRetry: () -> Unit) 
 }
 
 @Composable
+private fun TerminalImmersiveSystemBars() {
+    val view = LocalView.current
+    val isAppDark = MaterialTheme.hapiTokens.isDark
+    DisposableEffect(view, isAppDark) {
+        val window = view.context.findTerminalHostActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        if (window != null && controller != null) {
+            runCatching {
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+                @Suppress("DEPRECATION")
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isStatusBarContrastEnforced = false
+                    window.isNavigationBarContrastEnforced = false
+                }
+            }
+        }
+        onDispose {
+            if (controller != null) {
+                runCatching {
+                    controller.isAppearanceLightStatusBars = prevLightStatus ?: !isAppDark
+                    controller.isAppearanceLightNavigationBars = prevLightNav ?: !isAppDark
+                }
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findTerminalHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findTerminalHostActivity()
+    else -> null
+}
+
+@Composable
 private fun UnsupportedBody(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(TerminalCanvasBackground),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             text = stringResource(R.string.terminal_unsupported),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = TerminalChromeMuted,
         )
     }
 }
@@ -352,28 +574,10 @@ private fun UnsupportedBody(modifier: Modifier = Modifier) {
 // --------------------------------------------------------------------- grid --
 
 /**
- * Shared by the terminal screen and the chat-embedded agent-terminal panel:
- * monospace cell grid + auto-scroll with follow-pause (scrolling up
- * stops following; back at the bottom resumes). Pure function of the snapshot,
- * so the agent panel feeds it a synthesized [TerminalUiState].
- *
- * [linksEnabled] is the main terminal's: its lines are a shell's own output, so
- * an address in them opens (web `WebLinksAddon` on `TerminalView`). The agent
- * terminal panel draws model-run output and keeps plain text.
- *
- * What the web gets by dragging across the xterm canvas (P6v) is a selection over
- * the whole grid: a long press on a cell puts an anchor down, the drag extends it
- * across rows — folded (wrapped) rows included — and the strip above the grid
- * [terminalCopyText]s either what is on screen or the whole buffer while
- * [TerminalSelectionActions] copies or clears the selected span. The frame is
- * frozen for as long as the selection is held, so output arriving mid-drag cannot
- * move either end, and the gesture only claims the pointer *after* the long press
- * fired: a drag that starts as a scroll stays a scroll, and a tap on an address
- * still opens it.
- *
- * [selection] is the screen's own state, so the draft actions under the grid can
- * quote the selection; a caller that only reads the output (the agent panel)
- * leaves it out and gets a private one.
+ * Shared by [TerminalScreen] and the chat-embedded [AgentTerminalPanel]:
+ * fixed dark monospace cell grid (`Color(0xFF0D1117)`), auto-scroll with
+ * jump-to-bottom pill, long-press cross-row selection with floating action bar,
+ * optional two-finger pinch-to-zoom font control, and search match highlights.
  */
 @Composable
 internal fun TerminalGrid(
@@ -381,72 +585,125 @@ internal fun TerminalGrid(
     onGridMeasured: (cols: Int, rows: Int) -> Unit,
     linksEnabled: Boolean = false,
     modifier: Modifier = Modifier,
-    /** Show the [TerminalCopyActions] row (the terminal screen and the agent panel both do). */
+    /** Show the fixed [TerminalCopyActions] row above the grid (used by AgentTerminalPanel). */
     copyActions: Boolean = false,
     /** Long press a cell to select, drag to extend, copy or quote the span. */
     selectionEnabled: Boolean = true,
-    /** The screen's selection, quoted by its draft actions; null ⇒ the grid keeps its own. */
+    /** The screen's selection; null -> the grid keeps its own. */
     selection: TerminalSelectionState? = null,
+    /** Optional composer quote callback surfaced in the floating selection bar. */
+    onQuoteSelection: ((String) -> Unit)? = null,
+    /** Optional two-finger pinch-to-zoom font step callback. */
+    onStepFont: ((up: Boolean) -> Unit)? = null,
+    /** Optional plain canvas tap callback (e.g. show Direct-mode IME). */
+    onCanvasTap: (() -> Unit)? = null,
+    /** Optional search hits to highlight across buffer lines. */
+    searchMatches: List<TerminalSearchMatch> = emptyList(),
+    /** Optional active search hit (highlighted brighter). */
+    activeSearchMatch: TerminalSearchMatch? = null,
+    /** Request to scroll to a specific line `(lineIndex to requestSeq)`. */
+    scrollToLineRequest: Pair<Int, Int>? = null,
+    /** Registers a reader for the current visible row index range. */
+    onVisibleRangeProvider: ((() -> IntRange) -> Unit)? = null,
 ) {
     val fontSizeSp = state.fontSizeSp
+    val lineStyle = remember(fontSizeSp) { terminalLineTextStyle(fontSizeSp) }
     val textMeasurer = rememberTextMeasurer()
     // Char cell metrics for the current font: measure one monospace glyph at
-    // the exact text style lines render with, so cols/rows floor-divide true.
-    val cellSize = remember(fontSizeSp) {
-        val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp)
-        textMeasurer.measure(AnnotatedString("M"), style).size
+    // the exact locked text style lines render with, so cols/rows floor-divide true.
+    val cellSize = remember(lineStyle) {
+        textMeasurer.measure(AnnotatedString("M"), lineStyle).size
     }
     val snapshot = state.snapshot
     val selectionState = selection ?: remember { TerminalSelectionState() }
-    // The clipboard and the long-press haptic the grid's copy reads: the same pair the copy row uses.
+    val coroutineScope = rememberCoroutineScope()
+    val view = LocalView.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    // A held selection shows the frame it was taken from: the highlight, the copied text and what the
-    // reader sees are one thing, and the terminal's output resumes when the selection lets it go.
+
+    // A held selection shows the frame it was taken from so output cannot move either end.
     val displayed = selectionState.frame ?: snapshot
     val listState = rememberLazyListState()
     val atBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
-            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 2
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount <= 1 || lastVisible >= info.totalItemsCount - 2
         }
+    }
+
+    var hasUnreadOutput by remember { mutableStateOf(false) }
+    var lastObservedSnapshot by remember { mutableStateOf(snapshot) }
+    LaunchedEffect(snapshot) {
+        if (snapshot !== lastObservedSnapshot) {
+            lastObservedSnapshot = snapshot
+            if (!atBottom && selectionState.frame == null) {
+                hasUnreadOutput = true
+            }
+        }
+    }
+    LaunchedEffect(atBottom) {
+        if (atBottom) hasUnreadOutput = false
     }
     LaunchedEffect(displayed) {
         if (selectionState.frame == null && displayed.lines.isNotEmpty() && atBottom) {
             listState.scrollToItem(displayed.lines.lastIndex)
         }
     }
-    // 8dp horizontal line padding (TerminalLineText) is subtracted from the
-    // measured width before the char-count floor division.
-    val horizontalChromePx = with(LocalDensity.current) { 8.dp.toPx() }
-    // The line text's own 4dp inset: the hit test counts cells from where the glyphs start.
-    val lineInsetPx = with(LocalDensity.current) { 4.dp.toPx() }
-    // Read when a copy button is tapped, not when it is composed: the window the reader sees is the
-    // one to copy, whatever the last layout pass was. A grid that has not laid out yet has no window
-    // to report, and then the whole buffer is what "visible" means.
-    val visibleRange = {
-        val visible = listState.layoutInfo.visibleItemsInfo
-        val first = visible.firstOrNull()?.index ?: 0
-        val last = visible.lastOrNull()?.index ?: displayed.lines.lastIndex.coerceAtLeast(0)
-        first..last
+    LaunchedEffect(scrollToLineRequest) {
+        val target = scrollToLineRequest?.first ?: return@LaunchedEffect
+        if (target in displayed.lines.indices) {
+            listState.scrollToItem(target)
+        }
     }
-    // The painted highlight, one span per line it covers (an empty row needs no paint).
+
+    // Transient font-size HUD overlay shown briefly whenever fontSizeSp changes.
+    var fontHudVisible by remember { mutableStateOf(false) }
+    var lastFontSizeForHud by remember { mutableIntStateOf(fontSizeSp) }
+    LaunchedEffect(fontSizeSp) {
+        if (fontSizeSp != lastFontSizeForHud) {
+            lastFontSizeForHud = fontSizeSp
+            fontHudVisible = true
+            delay(1_200L)
+            fontHudVisible = false
+        }
+    }
+
+    // 8dp horizontal padding on each side of TerminalLineText = 16dp total chrome.
+    val horizontalChromePx = with(LocalDensity.current) { 16.dp.toPx() }
+    val lineInsetPx = with(LocalDensity.current) { 8.dp.toPx() }
+
+    val visibleRange = remember(listState, displayed) {
+        {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val first = visible.firstOrNull()?.index ?: 0
+            val last = visible.lastOrNull()?.index ?: displayed.lines.lastIndex.coerceAtLeast(0)
+            first..last
+        }
+    }
+    LaunchedEffect(visibleRange, onVisibleRangeProvider) {
+        onVisibleRangeProvider?.invoke(visibleRange)
+    }
+
     val highlight = remember(selectionState.selection, displayed) {
         selectionState.selection
             ?.let { selected -> terminalSelectionSpans(selected, displayed.lines).filter { it.to > it.from } }
             ?.associateBy { it.line }
             .orEmpty()
     }
-    /**
-     * The cell under a pointer. The rows are read from the list's own layout at the moment of the
-     * gesture — what the reader can see is what can be hit.
-     */
+
+    val matchesByLine = remember(searchMatches) {
+        if (searchMatches.isEmpty()) emptyMap() else searchMatches.groupBy { it.lineIndex }
+    }
+
     fun cellAt(position: Offset): TerminalCellPosition? {
         if (cellSize.width <= 0 || cellSize.height <= 0) return null
+        val topInset = listState.layoutInfo.beforeContentPadding.toFloat()
         val rows = listState.layoutInfo.visibleItemsInfo.map { info ->
-            // A list item's `size` is its main-axis extent, which for these rows is the height.
-            TerminalRowWindow(info.index, info.offset.toFloat(), info.size.toFloat())
+            TerminalRowWindow(info.index, topInset + info.offset.toFloat(), info.size.toFloat())
         }
         return terminalCellAt(
             lines = displayed.lines,
@@ -456,6 +713,14 @@ internal fun TerminalGrid(
             horizontalPadding = lineInsetPx,
         )
     }
+
+    val currentDisplayed by rememberUpdatedState(displayed)
+    val currentCellAt by rememberUpdatedState(::cellAt)
+    val currentStepFont by rememberUpdatedState(onStepFont)
+    val currentCanvasTap by rememberUpdatedState(onCanvasTap)
+    val currentView by rememberUpdatedState(view)
+    val selectionQuoteLabel = stringResource(R.string.terminal_draft_selection_label)
+
     Column(modifier = modifier.fillMaxSize()) {
         if (copyActions) {
             TerminalCopyActions(
@@ -464,24 +729,11 @@ internal fun TerminalGrid(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (selectionState.selection != null) {
-            TerminalSelectionActions(
-                label = stringResource(R.string.terminal_selection_active),
-                onCopy = {
-                    // Sync clipboard API is the deliberate choice (PathRow / FileActionsMenu precedent).
-                    selectionState.text()?.let { text ->
-                        clipboard.setText(AnnotatedString(text))
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-                },
-                onClear = { selectionState.clear() },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .background(TerminalCanvasBackground)
                 .testTag("terminal-grid")
                 .onSizeChanged { size ->
                     if (cellSize.width <= 0 || cellSize.height <= 0) return@onSizeChanged
@@ -490,24 +742,165 @@ internal fun TerminalGrid(
                     val rows = (size.height / cellSize.height).toInt().coerceAtLeast(1)
                     if (cols > 0 && rows > 0) onGridMeasured(cols, rows)
                 }
-                .terminalSelectionGestures(
-                    enabled = selectionEnabled,
-                    onStart = { position ->
-                        cellAt(position)?.let { cell -> selectionState.begin(displayed, cell) }
-                    },
-                    onMove = { position -> cellAt(position)?.let { cell -> selectionState.extend(cell) } },
-                    onFinish = { selectionState.finish() },
-                ),
+                .pointerInput(selectionEnabled) {
+                    if (!selectionEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                        currentCellAt(longPress.position)?.let { cell ->
+                            selectionState.begin(currentDisplayed, cell)
+                        }
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
+                            if (change.changedToUpIgnoreConsumed()) {
+                                change.consume()
+                                selectionState.finish()
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                change.consume()
+                                currentCellAt(change.position)?.let { cell -> selectionState.extend(cell) }
+                            }
+                        }
+                    }
+                }
+                .pointerInput(onStepFont != null) {
+                    if (onStepFont == null) return@pointerInput
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var cumulativeZoom = 1f
+                        var pinching = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val zoom = event.calculateZoom()
+                                if (zoom != 1f) {
+                                    cumulativeZoom *= zoom
+                                    val direction = pinchFontStepDirection(cumulativeZoom)
+                                    if (direction != null) {
+                                        pinching = true
+                                        performTerminalToggleHaptic(currentView)
+                                        currentStepFont?.invoke(direction)
+                                        cumulativeZoom = 1f
+                                    }
+                                    if (pinching || abs(1f - cumulativeZoom) > 0.04f) {
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } else if (pressed.isEmpty()) {
+                                break
+                            } else if (pinching) {
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+                .pointerInput(onCanvasTap != null) {
+                    if (onCanvasTap == null) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                        val startPos = down.position
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            if (event.changes.size > 1) {
+                                moved = true
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if ((change.position - startPos).getDistance() > touchSlop) {
+                                moved = true
+                            }
+                            if (change.changedToUpIgnoreConsumed()) {
+                                if (!moved && !change.isConsumed && selectionState.selection == null) {
+                                    currentCanvasTap?.invoke()
+                                }
+                                break
+                            }
+                        }
+                    }
+                },
         ) {
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(vertical = 4.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
                 items(count = displayed.lines.size, key = { index -> index }) { index ->
                     TerminalLineText(
                         line = displayed.lines[index],
-                        fontSizeSp = fontSizeSp,
+                        style = lineStyle,
                         cursorVisible = displayed.cursorVisible,
                         linksEnabled = linksEnabled,
-                        // The cells this row contributes to the selection, painted over its styles.
                         selection = highlight[index]?.let { span -> span.from until span.to },
+                        searchMatches = matchesByLine[index].orEmpty(),
+                        activeSearchMatch = activeSearchMatch?.takeIf { it.lineIndex == index },
+                    )
+                }
+            }
+
+            // Floating compact selection action bar (Copy / Quote to chat / Clear).
+            if (selectionState.selection != null) {
+                FloatingSelectionActionBar(
+                    label = stringResource(R.string.terminal_selection_active),
+                    onCopy = {
+                        selectionState.text()?.let { text ->
+                            clipboard.setText(AnnotatedString(text))
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    },
+                    onQuote = onQuoteSelection?.let { quote ->
+                        {
+                            selectionState.text()?.takeIf { it.isNotBlank() }?.let { text ->
+                                quote(formatTerminalDraft(text, selectionQuoteLabel))
+                                selectionState.clear()
+                            }
+                        }
+                    },
+                    onClear = { selectionState.clear() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                )
+            } else if (!atBottom && displayed.lines.isNotEmpty()) {
+                // Floating "Jump to bottom" capsule with unread output indicator dot.
+                JumpToBottomCapsule(
+                    hasUnreadOutput = hasUnreadOutput,
+                    onClick = {
+                        performTerminalKeyHaptic(view)
+                        hasUnreadOutput = false
+                        coroutineScope.launch {
+                            if (displayed.lines.isNotEmpty()) {
+                                listState.scrollToItem(displayed.lines.lastIndex)
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 12.dp),
+                )
+            }
+
+            // Transient font-size sp HUD shown during pinch/step adjustments.
+            if (fontHudVisible) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xD9161B22),
+                    contentColor = TerminalChromeOnSurface,
+                    border = BorderStroke(1.dp, TerminalChromeBorder),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .testTag("terminal-font-overlay"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_display_terminal_font_option, fontSizeSp),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = TerminalChromeOnSurface,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -516,89 +909,134 @@ internal fun TerminalGrid(
 }
 
 /**
- * One drag over the grid, as the reader means it (P6v): the pointer is claimed **after** the long
- * press has fired. Before that the events go where they went — a drag scrolls the grid, a tap opens
- * the address under it — and only then does the gesture consume what follows, so scrolling and
- * selecting are two answers to one pointer and never both.
+ * Compact floating pill bar shown only while cells are selected on the grid:
+ * Copy / Quote to chat (when chat is below this route) / Clear.
  */
 @Composable
-private fun Modifier.terminalSelectionGestures(
-    enabled: Boolean,
-    onStart: (Offset) -> Unit,
-    onMove: (Offset) -> Unit,
-    onFinish: () -> Unit,
-): Modifier {
-    val start by rememberUpdatedState(onStart)
-    val move by rememberUpdatedState(onMove)
-    val finish by rememberUpdatedState(onFinish)
-    if (!enabled) return this
-    return pointerInput(enabled) {
-        awaitEachGesture {
-            // The down is not consumed: the scroll and the links still see it.
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            // A pointer that moves (or is consumed) before the press is held is a scroll, not a
-            // selection — this returns null and the grid keeps its own gesture.
-            val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-            start(longPress.position)
-            while (true) {
-                // Initial pass: consuming here means the scrollable and the line's links never see
-                // the move that extends the selection.
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
-                if (change.changedToUpIgnoreConsumed()) {
-                    change.consume()
-                    finish()
-                    break
+private fun FloatingSelectionActionBar(
+    label: String,
+    onCopy: () -> Unit,
+    onQuote: (() -> Unit)?,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xF01F2937),
+        contentColor = TerminalChromeOnSurface,
+        border = BorderStroke(1.dp, Color(0x3DFFFFFF)),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .semantics { contentDescription = label }
+            .testTag("terminal-selection-bar"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            TextButton(
+                onClick = onCopy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp).testTag("terminal-copy-selection"),
+            ) {
+                Text(
+                    stringResource(R.string.terminal_copy_selection),
+                    color = TerminalChromeOnSurface,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            if (onQuote != null) {
+                TextButton(
+                    onClick = onQuote,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp).testTag("terminal-quote-select"),
+                ) {
+                    Text(
+                        stringResource(R.string.terminal_to_agent_selection),
+                        color = Color(0xFF93C5FD),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
-                if (change.positionChanged()) {
-                    change.consume()
-                    move(change.position)
-                }
+            }
+            TextButton(
+                onClick = onClear,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp).testTag("terminal-selection-clear"),
+            ) {
+                Text(
+                    stringResource(R.string.terminal_clear_selection),
+                    color = TerminalChromeMuted,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
     }
 }
 
-/**
- * The selected span's own row (P6v): it says a selection is holding the frame, and offers the two
- * things a selection is for — copy it, or let the grid follow the terminal again.
- */
 @Composable
-private fun TerminalSelectionActions(
-    label: String,
-    onCopy: () -> Unit,
-    onClear: () -> Unit,
+private fun JumpToBottomCapsule(
+    hasUnreadOutput: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val label = stringResource(R.string.berry_terminal_jump_to_bottom)
+    val unreadDesc = stringResource(R.string.berry_terminal_new_output)
+    Surface(
+        shape = CircleShape,
+        color = Color(0xEB1F2937),
+        contentColor = TerminalChromeOnSurface,
+        border = BorderStroke(1.dp, Color(0x3DFFFFFF)),
+        shadowElevation = 4.dp,
         modifier = modifier
-            .padding(horizontal = 8.dp)
-            .semantics { contentDescription = label },
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = if (hasUnreadOutput) "$label, $unreadDesc" else label
+            }
+            .testTag("terminal-scroll-to-bottom"),
     ) {
-        TextButton(
-            onClick = onCopy,
-            modifier = Modifier.weight(1f).testTag("terminal-copy-selection"),
-        ) { Text(stringResource(R.string.terminal_copy_selection)) }
-        TextButton(
-            onClick = onClear,
-            modifier = Modifier.weight(1f).testTag("terminal-selection-clear"),
-        ) { Text(stringResource(R.string.terminal_clear_selection)) }
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (hasUnreadOutput) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(TerminalConnectedColor, CircleShape)
+                        .testTag("terminal-unread-dot"),
+                )
+            }
+            Icon(
+                imageVector = HapiIcons.ChevronDown,
+                contentDescription = null,
+                tint = TerminalChromeOnSurface,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = TerminalChromeOnSurface,
+                maxLines = 1,
+            )
+        }
     }
 }
 
 @Composable
 private fun TerminalLineText(
     line: TerminalSnapshotLine,
-    fontSizeSp: Int,
+    style: TextStyle,
     cursorVisible: Boolean,
     linksEnabled: Boolean,
     selection: IntRange?,
+    searchMatches: List<TerminalSearchMatch>,
+    activeSearchMatch: TerminalSearchMatch?,
 ) {
-    // Web `WebLinksAddon`: an address printed by the shell opens where it points.
-    // The handler is read per composition (a share/test surface may swap it).
     val uriHandler = LocalUriHandler.current
-    val text = remember(line, cursorVisible, uriHandler, linksEnabled, selection) {
+    val text = remember(line, cursorVisible, uriHandler, linksEnabled, selection, searchMatches, activeSearchMatch) {
         buildLineAnnotatedString(
             line = line,
             cursorVisible = cursorVisible,
@@ -609,41 +1047,28 @@ private fun TerminalLineText(
                 null
             },
             selection = selection,
+            searchMatches = searchMatches,
+            activeSearchMatch = activeSearchMatch,
         )
     }
     Text(
         text = text,
         softWrap = false,
         overflow = TextOverflow.Clip,
-        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp),
+        style = style,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 8.dp),
     )
 }
 
 /** One clickable http(s) address in a line, as offsets into the line's text. */
 internal data class TerminalLineLink(val start: Int, val end: Int, val url: String)
 
-/**
- * Web `@xterm/addon-web-links` default `urlRegex`, kept verbatim: `http`/`https`
- * (either case), `://`, then anything but whitespace/quotes/brackets/backslash,
- * ending on a character that is not sentence punctuation — so `see (https://x/y).`
- * links the address without the `)` or `.`.
- */
 private val TERMINAL_URL_PATTERN = Regex(
     """(https?|HTTPS?):[/]{2}[^\s"'!*(){}|\\^<>`]*[^\s"':,.!?{}|\\^~\[\]`()<>]""",
 )
 
-/**
- * Every http(s) address on [line], in line-text coordinates — the same ranges
- * `AnnotatedString` uses, so a link may span the style runs it was split into
- * (an address with a bold or coloured segment is one link, not three).
- *
- * Detection is per rendered line: the web joins wrapped lines before matching,
- * which a grid of independent rows cannot. A wrapped address therefore links its
- * first line, where the reader can see and tap it.
- */
 internal fun terminalLineLinks(line: TerminalSnapshotLine): List<TerminalLineLink> {
     val text = buildString { line.runs.forEach { append(it.text) } }
     return TERMINAL_URL_PATTERN.findAll(text)
@@ -652,11 +1077,6 @@ internal fun terminalLineLinks(line: TerminalSnapshotLine): List<TerminalLineLin
         .toList()
 }
 
-/**
- * Web `LinkComputer.isLikelyUrl`: `http:///path` parses to no host and the addon
- * skips it, so neither does the app. The authority is what sits between `://`
- * and the path/query/fragment, without any `user@` prefix.
- */
 private fun hasTerminalUrlHost(url: String): Boolean {
     val authority = url.substringAfter("://", "")
         .substringBefore('/')
@@ -666,16 +1086,9 @@ private fun hasTerminalUrlHost(url: String): Boolean {
 }
 
 /**
- * Maps emulator runs to styled spans. Defaults follow Material (onSurface /
- * transparent), indexed + RGB colors are absolute (VGA/xterm palette),
- * `inverse` swaps fg/bg, and the cursor renders as a swapped block.
- *
- * [onOpenUrl] makes every [terminalLineLinks] address a tappable link over its
- * whole range; every other character stays the plain text the screen copies.
- *
- * [selection] is the cells of this row a grid selection covers (P6v): they are
- * painted over whatever colours the run resolved to, so the span reads as chosen
- * without losing the VT colours underneath it.
+ * Maps emulator runs to styled spans, including bold, faint (0.55f alpha),
+ * invisible (transparent fg), italic, underline, strikethrough, inverse,
+ * block cursor, clickable http(s) links, selection wash, and search highlights.
  */
 internal fun buildLineAnnotatedString(
     line: TerminalSnapshotLine,
@@ -683,6 +1096,8 @@ internal fun buildLineAnnotatedString(
     links: List<TerminalLineLink> = terminalLineLinks(line),
     onOpenUrl: ((String) -> Unit)? = null,
     selection: IntRange? = null,
+    searchMatches: List<TerminalSearchMatch> = emptyList(),
+    activeSearchMatch: TerminalSearchMatch? = null,
 ): AnnotatedString = buildAnnotatedString {
     for (run in line.runs) {
         pushStyle(runSpanStyle(run, cursorVisible))
@@ -700,6 +1115,22 @@ internal fun buildLineAnnotatedString(
             link.end,
         )
     }
+    for (match in searchMatches) {
+        val from = match.startChar.coerceIn(0, length)
+        val to = match.endChar.coerceIn(from, length)
+        if (to > from) {
+            val isActive = match == activeSearchMatch
+            addStyle(
+                if (isActive) {
+                    SpanStyle(background = TerminalSearchActiveBackground, color = TerminalCanvasBackground)
+                } else {
+                    SpanStyle(background = TerminalSearchMatchBackground)
+                },
+                from,
+                to,
+            )
+        }
+    }
     selection?.let { cells ->
         val from = terminalLineCharOffset(line, cells.first).coerceIn(0, length)
         val to = terminalLineCharOffset(line, cells.last + 1).coerceIn(from, length)
@@ -707,23 +1138,17 @@ internal fun buildLineAnnotatedString(
     }
 }
 
-/**
- * The selected cells' wash. Terminal colours are theme-independent (see
- * [TerminalDefaultForeground]), and a translucent blue reads as a selection over
- * both the dark default background and a painted VT background.
- */
 private val TerminalSelectionBackground = Color(0x663B82F6)
+private val TerminalSearchMatchBackground = Color(0x55F59E0B)
+private val TerminalSearchActiveBackground = Color(0xFFF59E0B)
 
-/**
- * The web underlines a link under the pointer; with no pointer the underline is
- * the only affordance a tap needs — and it leaves the VT foreground colour, which
- * is itself information, untouched.
- */
 private val TerminalUrlLinkStyles = TextLinkStyles(
     style = SpanStyle(textDecoration = TextDecoration.Underline),
     hoveredStyle = SpanStyle(textDecoration = TextDecoration.Underline),
     pressedStyle = SpanStyle(textDecoration = TextDecoration.Underline),
 )
+
+internal const val TERMINAL_FAINT_ALPHA = 0.55f
 
 private fun runSpanStyle(run: TerminalRun, cursorVisible: Boolean): SpanStyle {
     val style = run.style
@@ -734,14 +1159,21 @@ private fun runSpanStyle(run: TerminalRun, cursorVisible: Boolean): SpanStyle {
         foreground = if (background is TerminalColor.Default) TerminalColor.Indexed(0) else background
         background = if (swap is TerminalColor.Default) TerminalColor.Indexed(7) else swap
     }
-    // Cursor swap happens in Compose-color space: the cursor paints over
-    // whatever resolved colors this run ended up with.
     var fgCompose = composeColor(foreground, defaultForeground = true, bold = style.bold)
     var bgCompose = composeColor(background, defaultForeground = false, bold = style.bold)
+    if (style.invisible) {
+        fgCompose = Color.Transparent
+    } else if (style.faint) {
+        fgCompose = fgCompose.copy(alpha = fgCompose.alpha * TERMINAL_FAINT_ALPHA)
+    }
     if (run.isCursor && cursorVisible) {
         val swap = fgCompose
         fgCompose = TerminalCursorForeground
-        bgCompose = if (swap == TerminalDefaultForeground) TerminalCursorBackground else swap
+        bgCompose = if (swap == TerminalDefaultForeground || swap == Color.Transparent) {
+            TerminalCursorBackground
+        } else {
+            swap.copy(alpha = 1f)
+        }
     }
     return SpanStyle(
         color = fgCompose,
@@ -758,405 +1190,16 @@ private fun runSpanStyle(run: TerminalRun, cursorVisible: Boolean): SpanStyle {
     )
 }
 
-/**
- * Terminal colors are theme-independent (VT palettes must render the same on
- * light and dark apps); only the two defaults would need Material — they map
- * to near-black / white, which reads correctly on both themes.
- */
+/** Fixed high-contrast defaults over [TerminalCanvasBackground]. */
 private val TerminalDefaultForeground = Color(0xFFD8DEE9)
 private val TerminalDefaultBackground = Color.Transparent
-private val TerminalCursorForeground = Color(0xFF12161C)
+private val TerminalCursorForeground = Color(0xFF0D1117)
 private val TerminalCursorBackground = Color(0xFFD8DEE9)
 
 private fun composeColor(color: TerminalColor, defaultForeground: Boolean, bold: Boolean): Color = when (color) {
     is TerminalColor.Default -> if (defaultForeground) TerminalDefaultForeground else TerminalDefaultBackground
-    // Palette/RGB values are alpha-less 0xRRGGBB; Compose's Color(Int) reads ARGB.
     is TerminalColor.Indexed -> argb(TerminalPalette.resolveIndexed(color.index, bold))
     is TerminalColor.Rgb -> argb(color.rgb)
 }
 
 private fun argb(rgb: Int): Color = Color(0xFF000000.toInt() or rgb)
-
-// ------------------------------------------------------------- input area --
-
-private const val INPUT_MODE_COMMAND = "command"
-private const val INPUT_MODE_DIRECT = "direct"
-
-@Composable
-internal fun TerminalInputArea(
-    state: TerminalUiState,
-    onWrite: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val inputEnabled = state.session.active && state.session.supported && state.status == TerminalStatus.Connected
-    var inputMode by rememberSaveable { mutableStateOf(INPUT_MODE_COMMAND) }
-    var directPage by rememberSaveable { mutableStateOf(DIRECT_KEY_PAGE_IDS.first()) }
-    var commandDraft by rememberSaveable { mutableStateOf("") }
-    // Web `pasteDialogOpen`: the clipboard could not be read, so the text comes
-    // from the user instead.
-    var manualPasteOpen by rememberSaveable { mutableStateOf(false) }
-    // Sticky Ctrl/Alt (screen-local; a disconnect, rotation, or mode switch clears them).
-    var ctrlActive by remember(inputEnabled, inputMode) { mutableStateOf(false) }
-    var altActive by remember(inputEnabled, inputMode) { mutableStateOf(false) }
-
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-
-    fun resetModifiers() {
-        ctrlActive = false
-        altActive = false
-    }
-
-    /** Web `writePlainInput`: paste raw text and clear the modifiers instead of applying them. */
-    fun pastePlain(text: String) {
-        if (!inputEnabled || text.isEmpty()) return
-        onWrite(text)
-        resetModifiers()
-    }
-
-    /** Web `handlePasteAction`: send what the clipboard holds, ignore an empty one, ask when the read failed. */
-    fun pasteFromClipboard() {
-        if (!inputEnabled) return
-        val read = runCatching { clipboard.getText()?.text }
-        when (terminalPastePlan(read.getOrNull(), read.isFailure)) {
-            TerminalPastePlan.SEND -> pastePlain(read.getOrNull().orEmpty())
-            TerminalPastePlan.IGNORE -> Unit
-            TerminalPastePlan.ASK -> manualPasteOpen = true
-        }
-    }
-
-    /** Quick-key dispatch: apply sticky modifiers, send, consume them. */
-    fun dispatch(sequence: String) {
-        if (!inputEnabled) return
-        val modifierState = ModifierState(ctrl = ctrlActive, alt = altActive)
-        onWrite(applyModifierState(sequence, modifierState))
-        if (shouldResetModifiers(sequence, modifierState)) resetModifiers()
-    }
-
-    fun submitCommand() {
-        if (!inputEnabled || commandDraft.trim().isEmpty()) return
-        onWrite(buildTerminalCommandSequence(commandDraft))
-        commandDraft = ""
-        resetModifiers()
-    }
-
-    Column(
-        modifier = modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        SegmentedRow(
-            options = listOf(
-                INPUT_MODE_COMMAND to stringResource(R.string.terminal_input_mode_command),
-                INPUT_MODE_DIRECT to stringResource(R.string.terminal_input_mode_direct),
-            ),
-            selected = inputMode,
-            onSelect = {
-                inputMode = it
-                resetModifiers()
-            },
-            rowLabel = stringResource(R.string.terminal_input_mode),
-        )
-        if (inputMode == INPUT_MODE_COMMAND) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = commandDraft,
-                    onValueChange = { commandDraft = it },
-                    placeholder = { Text(stringResource(R.string.terminal_command_placeholder)) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp),
-                    enabled = inputEnabled,
-                    singleLine = false,
-                    maxLines = 3,
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submitCommand() }),
-                )
-                IconButton(
-                    onClick = { submitCommand() },
-                    enabled = inputEnabled && commandDraft.trim().isNotEmpty(),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.terminal_command_run),
-                    )
-                }
-            }
-            QuickKeyGrid(
-                inputs = BASIC_COMMANDS,
-                enabled = inputEnabled,
-                ctrlActive = false,
-                altActive = false,
-                rowLabel = stringResource(R.string.terminal_command_shortcuts),
-                // Command templates fill the box (web handleCommandTemplate);
-                // the trailing space in `cd ` survives verbatim.
-                onPress = { input -> input.sequence?.let { commandDraft = it } },
-                onToggleModifier = {},
-            )
-            QuickKeyGrid(
-                inputs = COMMAND_MODE_KEYS,
-                enabled = inputEnabled,
-                ctrlActive = false,
-                altActive = false,
-                rowLabel = stringResource(R.string.terminal_command_input_label),
-                onPress = { input ->
-                    // Android-only ⏎ key: insert an explicit newline into the
-                    // draft (sent as CR by buildTerminalCommandSequence).
-                    when (input.sequence) {
-                        "\n" -> commandDraft += "\n"
-                        else -> input.sequence?.let { dispatch(it) }
-                    }
-                },
-                onToggleModifier = {},
-            )
-        } else {
-            val pasteLabel = stringResource(R.string.terminal_paste)
-            TerminalDirectInput(
-                enabled = inputEnabled,
-                onData = ::dispatch,
-                onPaste = ::pasteFromClipboard,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SegmentedRow(
-                options = DIRECT_KEY_PAGE_IDS.map { page -> page to stringResource(directPageLabel(page)) },
-                selected = directPage,
-                onSelect = { directPage = it },
-                rowLabel = stringResource(R.string.terminal_direct_pages),
-            )
-            QuickKeyGrid(
-                inputs = DIRECT_KEY_PAGES[directPage].orEmpty(),
-                enabled = inputEnabled,
-                ctrlActive = ctrlActive,
-                altActive = altActive,
-                rowLabel = stringResource(R.string.terminal_direct_pages),
-                onPress = { input -> input.sequence?.let { dispatch(it) } },
-                onToggleModifier = { modifier ->
-                    if (!inputEnabled) return@QuickKeyGrid
-                    // Web toggleModifier: enabling one clears the other.
-                    if (modifier == MODIFIER_CTRL) {
-                        ctrlActive = !ctrlActive
-                        altActive = false
-                    } else {
-                        altActive = !altActive
-                        ctrlActive = false
-                    }
-                },
-                leading = if (directPage == "control") {
-                    {
-                        OutlinedButton(
-                            onClick = ::pasteFromClipboard,
-                            enabled = inputEnabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 36.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) { Text(pasteLabel) }
-                    }
-                } else {
-                    null
-                },
-            )
-        }
-    }
-    if (manualPasteOpen) {
-        TerminalManualPasteDialog(
-            onDismiss = { manualPasteOpen = false },
-            onPaste = { text ->
-                manualPasteOpen = false
-                pastePlain(text)
-            },
-        )
-    }
-}
-
-/**
- * Web `terminal.paste.fallback*`: the clipboard read failed, so the user supplies
- * the text. What is typed is sent verbatim — no trailing carriage return, no
- * sticky modifiers (web `handleManualPasteSubmit` → `writePlainInput`), and a
- * blank draft cannot be sent.
- */
-@Composable
-internal fun TerminalManualPasteDialog(onDismiss: () -> Unit, onPaste: (String) -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
-    HapiAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.terminal_paste_fallback_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.terminal_paste_fallback_description),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    placeholder = { Text(stringResource(R.string.terminal_paste_placeholder)) },
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp, max = 240.dp)
-                        .testTag("terminal-paste-input"),
-                )
-            }
-        },
-        confirmButton = {
-            HapiDialogConfirmButton(
-                label = stringResource(R.string.terminal_paste),
-                modifier = Modifier.testTag("terminal-paste-confirm"),
-                enabled = text.trim().isNotEmpty(),
-                onClick = { onPaste(text) },
-            )
-        },
-        dismissButton = {
-            HapiDialogDismissButton(label = stringResource(R.string.home_cancel), onClick = onDismiss)
-        },
-    )
-}
-
-@Composable
-private fun directPageLabel(page: String): Int = when (page) {
-    "control" -> R.string.terminal_direct_page_control
-    "navigation" -> R.string.terminal_direct_page_navigation
-    "shell" -> R.string.terminal_direct_page_shell
-    else -> R.string.terminal_direct_page_symbols
-}
-
-/** Web-style segmented selector (two or four options, one selected). */
-@Composable
-private fun SegmentedRow(
-    options: List<Pair<String, String>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    rowLabel: String,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(40.dp)
-            .semantics { contentDescription = rowLabel },
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        options.forEach { (value, label) ->
-            val active = value == selected
-            // Web `terminal.tsx` (`inputMode`, `directKeyPage`): the two branches of one segmented control are
-            // `aria-pressed` buttons of a `role="group"`. Here each is a tab of that group, so a reader is told
-            // both what it is and which one is showing — the filled look says neither on its own.
-            val tabSemantics = Modifier.semantics {
-                role = Role.Tab
-                this.selected = active
-            }
-            if (active) {
-                Button(
-                    onClick = { onSelect(value) },
-                    modifier = Modifier.weight(1f).then(tabSemantics),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) {
-                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            } else {
-                OutlinedButton(
-                    onClick = { onSelect(value) },
-                    modifier = Modifier.weight(1f).then(tabSemantics),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) {
-                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-}
-
-/**
- * Grid of quick keys: 4 per row (web `grid-cols-4`), with an optional leading
- * cell (paste). Modifier toggles show their sticky state as filled.
- */
-@Composable
-private fun QuickKeyGrid(
-    inputs: List<QuickInput>,
-    enabled: Boolean,
-    ctrlActive: Boolean,
-    altActive: Boolean,
-    rowLabel: String,
-    onPress: (QuickInput) -> Unit,
-    onToggleModifier: (String) -> Unit,
-    leading: (@Composable () -> Unit)? = null,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = rowLabel },
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val rows = remember(inputs, leading) {
-            val cells: List<QuickInput?> = buildList {
-                if (leading != null) add(null)
-                inputs.forEach { add(it) }
-            }
-            cells.chunked(4)
-        }
-        rows.forEach { rowInputs ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                rowInputs.forEach { input ->
-                    when (input) {
-                        // The leading slot (paste) is only ever the first cell.
-                        null -> Box(modifier = Modifier.weight(1f)) { leading?.invoke() }
-                        else -> QuickKeyButton(
-                            input = input,
-                            enabled = enabled,
-                            active = (input.modifier == MODIFIER_CTRL && ctrlActive) ||
-                                (input.modifier == MODIFIER_ALT && altActive),
-                            // weight lives here: the button itself is not in RowScope.
-                            modifier = Modifier.weight(1f),
-                            onPress = onPress,
-                            onToggleModifier = onToggleModifier,
-                        )
-                    }
-                }
-                // Pad short rows so every cell keeps equal width.
-                repeat(4 - rowInputs.size) { Box(Modifier.weight(1f)) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickKeyButton(
-    input: QuickInput,
-    enabled: Boolean,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    onPress: (QuickInput) -> Unit,
-    onToggleModifier: (String) -> Unit,
-) {
-    val stickyModifier = input.modifier
-    if (stickyModifier != null) {
-        Button(
-            onClick = { onToggleModifier(stickyModifier) },
-            enabled = enabled,
-            modifier = modifier.heightIn(min = 36.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp),
-            colors = if (active) {
-                ButtonDefaults.buttonColors()
-            } else {
-                ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                )
-            },
-        ) {
-            Text(input.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    } else {
-        OutlinedButton(
-            onClick = { onPress(input) },
-            enabled = enabled,
-            modifier = modifier.heightIn(min = 36.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp),
-        ) {
-            Text(input.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}

@@ -2,6 +2,7 @@ package app.hapi.companion.feature.chat
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -45,7 +46,10 @@ class MemoryAllowedLinkSchemes(initial: Set<String> = emptySet()) : AllowedLinkS
  * Process-wide allow-set DataStore. Its own file, as the recent skills and the
  * group-collapse prefs have theirs: written only when a scheme is allowed.
  */
-internal val Context.allowedLinkSchemesDataStore: DataStore<Preferences> by preferencesDataStore(name = "allowed_link_schemes")
+internal val Context.allowedLinkSchemesDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "allowed_link_schemes",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /** [AllowedLinkSchemes] over a Preferences DataStore: one string set under the web's own storage key. */
 class DataStoreAllowedLinkSchemes(private val dataStore: DataStore<Preferences>) : AllowedLinkSchemes {

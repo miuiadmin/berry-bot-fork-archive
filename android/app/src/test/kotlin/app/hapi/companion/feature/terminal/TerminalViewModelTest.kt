@@ -269,7 +269,7 @@ class TerminalViewModelTest {
     }
 
     @Test
-    fun transportDropSurfacesErrorAndRetryClearsThenReplays() = runTest(dispatcher) {
+    fun transportDropSurfacesReconnectingAndRetryClearsThenReplays() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(activeSession()) }
         val vm = connectedViewModel(store)
         gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "buffered"))
@@ -279,7 +279,7 @@ class TerminalViewModelTest {
         gateway.listener.onEvent(TerminalGatewayEvent.Disconnected("ping timeout"))
         advance()
         val status = vm.uiState.value.status
-        assertTrue(status is TerminalStatus.Error && status.message == "Disconnected: ping timeout")
+        assertTrue(status is TerminalStatus.Reconnecting && status.reason == "ping timeout")
 
         vm.retry()
         advance()
@@ -288,6 +288,18 @@ class TerminalViewModelTest {
         assertEquals(2, gateway.connectCalls)
         assertTrue(snapshotText(vm).isEmpty())
         assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
+    }
+
+    @Test
+    fun fatalAuthDisconnectSurfacesErrorRatherThanReconnecting() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectedViewModel(store)
+
+        gateway.connected = false
+        gateway.listener.onEvent(TerminalGatewayEvent.Disconnected("connect_error: invalid auth"))
+        advance()
+        val status = vm.uiState.value.status
+        assertTrue(status is TerminalStatus.Error && status.message == "Disconnected: connect_error: invalid auth")
     }
 
     @Test
@@ -362,7 +374,7 @@ class TerminalViewModelTest {
         advance()
         advanceBy(TERMINAL_READY_TIMEOUT_MS)
         val status = vm.uiState.value.status
-        assertTrue(status is TerminalStatus.Error && status.message == "Disconnected: ping timeout")
+        assertTrue(status is TerminalStatus.Reconnecting && status.reason == "ping timeout")
     }
 
     @Test
@@ -492,6 +504,71 @@ class TerminalViewModelTest {
         advance()
         assertEquals(17, vm.uiState.value.fontSizeSp)
         assertEquals(17, prefs.saved)
+    }
+
+    @Test
+    fun resetFontRestoresDefaultAndPersists() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val prefs = RecordingFontPrefs(initial = 17)
+        val vm = newViewModel(store, prefs)
+        advance()
+        assertEquals(17, vm.uiState.value.fontSizeSp)
+
+        vm.resetFont()
+        advance()
+        assertEquals(TerminalFontSizes.DEFAULT, vm.uiState.value.fontSizeSp)
+        assertEquals(TerminalFontSizes.DEFAULT, prefs.saved)
+    }
+
+    @Test
+    fun clearScreenWipesLocalBufferAndSendsFormFeedWhenConnected() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectedViewModel(store)
+        gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "noise\r\nmore"))
+        advance()
+        assertTrue(snapshotText(vm).contains("noise"))
+
+        vm.clearScreen()
+        advance()
+        assertTrue(snapshotText(vm).isEmpty())
+        assertEquals(listOf("\u000c"), gateway.writes)
+    }
+
+    @Test
+    fun sessionDetailLoadFailureSurfacesErrorAndRetryReloads() = runTest(dispatcher) {
+        val store = FakeSessionStore()
+        val vm = newViewModel(store)
+        advance()
+        assertFalse(vm.uiState.value.session.loaded)
+        assertEquals("no scripted detail", vm.uiState.value.session.loadError)
+
+        store.setDetail(activeSession())
+        vm.retry()
+        advance()
+        assertTrue(vm.uiState.value.session.loaded)
+        assertNull(vm.uiState.value.session.loadError)
+    }
+
+    @Test
+    fun consecutiveOutputChunksDrainTogetherAndRapidBurstsCoalesce() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectedViewModel(store)
+
+        // Burst queued synchronously before the reader runs: drained in one pass.
+        gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "one-"))
+        gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "two-"))
+        gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "three"))
+        advance()
+        assertTrue(snapshotText(vm).contains("one-two-three"))
+
+        // Follow-up burst inside the 16ms coalescing window waits for the window flush.
+        gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "-four"))
+        gateway.listener.onEvent(TerminalGatewayEvent.Output(vm.terminalId, "-five"))
+        advance()
+        assertFalse(snapshotText(vm).contains("-five"))
+
+        advanceBy(TERMINAL_OUTPUT_BATCH_WINDOW_MS)
+        assertTrue(snapshotText(vm).contains("one-two-three-four-five"))
     }
 
     // -------------------------------------------------------------- fixtures --

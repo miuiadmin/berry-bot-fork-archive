@@ -266,6 +266,9 @@ private class WindowLedgerGateway : BotLedgerGateway {
         return bot.copy(state = if (paused) "paused" else "active")
     }
 
+    override suspend fun updatePurpose(botId: String, purpose: String): BotSummary =
+        bot.copy(purpose = purpose)
+
     override suspend fun archiveBot(botId: String) { archiveCalls++ }
     override suspend fun createItem(botId: String, request: CreateBotItemRequest): Unit = error("Unexpected create")
     override suspend fun updateItem(botId: String, itemId: String, request: UpdateBotItemRequest): Unit = error("Unexpected update")

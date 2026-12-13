@@ -1,7 +1,7 @@
 package app.hapi.companion.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +17,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -92,6 +95,9 @@ internal data class FueCalloutTexts(
 /** Web's default panel width (`FueCallout`'s `width ?? 256`). */
 internal val FueCalloutWidth = 256.dp
 
+/** Transparent outer padding inside the Popup window so the callout's diffuse shadow is never hard-clipped. */
+internal val FueCalloutShadowInset = 14.dp
+
 /**
  * Web `FueCallout`'s panel: the title in amber over the explanation, a ✕ in the
  * corner and an affirmative "Got it". Nothing disappears on its own — reading
@@ -103,21 +109,30 @@ internal fun FueCalloutCard(
     modifier: Modifier = Modifier,
     tag: String? = null,
 ) {
-    val shape = RoundedCornerShape(8.dp)
-    // Web `border-2 border-amber-500`, the title `text-amber-500`, the button `bg-amber-500`.
+    val tokens = MaterialTheme.hapiTokens
+    val shape = RoundedCornerShape(20.dp)
+    val buttonShape = RoundedCornerShape(12.dp)
     val amber = HapiPalette.amber500
+    val amberRim = amber.copy(alpha = if (tokens.isDark) 0.55f else 0.45f)
     Surface(
-        color = MaterialTheme.hapiTokens.dialogBg,
-        contentColor = MaterialTheme.hapiTokens.fg,
+        color = tokens.dialogBg,
+        contentColor = tokens.fg,
         shape = shape,
-        shadowElevation = 12.dp,
+        border = BorderStroke(1.dp, amberRim),
+        shadowElevation = 0.dp,
         modifier = modifier
             .width(FueCalloutWidth)
-            .border(2.dp, amber, shape)
+            .shadow(
+                elevation = 16.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .semantics { contentDescription = texts.title },
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(
                     modifier = Modifier.weight(1f),
@@ -130,7 +145,7 @@ internal fun FueCalloutCard(
                     )
                     Text(
                         text = texts.body,
-                        color = MaterialTheme.hapiTokens.fg,
+                        color = tokens.fg,
                         style = HapiTypography.caption.copy(fontSize = 12.sp, lineHeight = 17.sp),
                     )
                 }
@@ -158,16 +173,16 @@ internal fun FueCalloutCard(
                 Surface(
                     color = amber,
                     contentColor = Color.White,
-                    shape = RoundedCornerShape(6.dp),
+                    shape = buttonShape,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(buttonShape)
                         .clickable(onClick = texts.onDismiss)
                         .testTag("fue-got-it"),
                 ) {
                     Text(
                         text = texts.dismissLabel,
                         style = HapiTypography.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -212,20 +227,26 @@ internal fun computeFueCalloutPlacement(
 internal class FueCalloutPositionProvider(
     private val gap: Int = 8,
     private val margin: Int = 8,
+    private val shadowInset: Int = 0,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
-    ): IntOffset = computeFueCalloutPlacement(
-        anchor = anchorBounds,
-        panelWidth = popupContentSize.width,
-        panelHeight = popupContentSize.height,
-        window = windowSize,
-        gap = gap,
-        margin = margin,
-    ).offset
+    ): IntOffset {
+        val bodyWidth = (popupContentSize.width - shadowInset * 2).coerceAtLeast(0)
+        val bodyHeight = (popupContentSize.height - shadowInset * 2).coerceAtLeast(0)
+        val bodyOffset = computeFueCalloutPlacement(
+            anchor = anchorBounds,
+            panelWidth = bodyWidth,
+            panelHeight = bodyHeight,
+            window = windowSize,
+            gap = gap,
+            margin = margin,
+        ).offset
+        return IntOffset(bodyOffset.x - shadowInset, bodyOffset.y - shadowInset)
+    }
 }
 
 /**
@@ -242,14 +263,18 @@ internal fun FueCalloutPopup(
     tag: String? = null,
     content: @Composable () -> Unit,
 ) {
+    val density = LocalDensity.current
+    val shadowInsetPx = with(density) { FueCalloutShadowInset.roundToPx() }
     Box {
         content()
         Popup(
-            popupPositionProvider = FueCalloutPositionProvider(),
+            popupPositionProvider = remember(shadowInsetPx) { FueCalloutPositionProvider(shadowInset = shadowInsetPx) },
             onDismissRequest = texts.onDismiss,
             properties = PopupProperties(focusable = false),
         ) {
-            FueCalloutCard(texts = texts, tag = tag)
+            Box(Modifier.padding(FueCalloutShadowInset)) {
+                FueCalloutCard(texts = texts, tag = tag)
+            }
         }
     }
 }

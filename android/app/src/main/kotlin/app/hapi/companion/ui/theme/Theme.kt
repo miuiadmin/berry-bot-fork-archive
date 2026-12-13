@@ -179,7 +179,11 @@ fun HapiTheme(
             // ever disagree.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val context = LocalContext.current
-                if (source.dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+                runCatching {
+                    if (source.dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+                }.getOrElse {
+                    if (source.dark) HapiTokensDark.toColorScheme() else HapiTokensLight.toColorScheme()
+                }
             } else if (source.dark) {
                 HapiTokensDark.toColorScheme()
             } else {

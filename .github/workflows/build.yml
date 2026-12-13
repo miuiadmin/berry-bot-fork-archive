@@ -18,7 +18,7 @@
 #
 # Android: alongside the CLI binaries, each release also ships TWO signed APKs,
 # both with the same fork upload keystore (constant signing identity):
-#  - hapi-android-*.apk — the native client. It is built Firebase-free (no google-services.json → the
+#  - berry-hapi-android-*.apk — the Berry-HAPI native client. It is built Firebase-free (no google-services.json → the
 # google-services plugin is skipped by design; all session features work, FCM
 # push is unavailable) and signed with this fork's own upload keystore, held in
 # repo secrets — the same HAPI_UPLOAD_KEYSTORE* hooks upstream's official build
@@ -28,8 +28,8 @@
 #  - hapi-web-*.apk — the android-web/ WebView shell (fork-only, never PR'd
 #    upstream); its job builds web/dist itself for the bundled static layer.
 #
-# versionCode. Both jobs pass `-PhapiVersionCode` = the Unix epoch second of the
-# build (date +%s): strictly monotonic and Int32-safe past 2038. Before
+# versionCode. The android job passes `-PberryVersionCode` = the Unix epoch second of
+# the build (date +%s): strictly monotonic and Int32-safe past 2038. Before
 # 2026-11-10 it was yyyymmddNN (date*100 + run_number%100), which regressed
 # whenever run_number crossed a 100 boundary inside one UTC day (seen
 # 2026-11-10: 2026111098 → 2026111000, Android then rejects the "downgrade")
@@ -182,6 +182,8 @@ jobs:
         working-directory: android
     env:
       HAPI_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEYSTORE_PASSWORD }}
+      # Berry-HAPI signs as "berry"; upstream's app defaults to "upload".
+      HAPI_UPLOAD_KEY_ALIAS: ${{ secrets.HAPI_UPLOAD_KEY_ALIAS }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -226,15 +228,15 @@ jobs:
           vc="$(date +%s)"
           echo "v=$v" >> "$GITHUB_OUTPUT"
           echo "vc=$vc" >> "$GITHUB_OUTPUT"
-          echo "versionCode=$vc versionName=$v"
+          echo "versionCode=$vc versionName=$v-stack"
       - name: Test and build signed release APK
         run: |
           ./gradlew \
-            -PhapiVersionCode="${{ steps.aver.outputs.vc }}" \
-            -PhapiVersionName="${{ steps.aver.outputs.v }}" \
+            -PberryVersionCode="${{ steps.aver.outputs.vc }}" \
+            -PberryVersionName="${{ steps.aver.outputs.v }}-stack" \
             :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest \
             :app:assembleRelease
-      - name: Verify APK signed with the fork key
+      - name: Verify APK signed with the Berry key
         run: |
           set -euo pipefail
           apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -type f)"
@@ -244,7 +246,11 @@ jobs:
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
           test -n "$apksigner"
           "$apksigner" verify --print-certs "$apk" | tee certs.txt
-          grep -q 'CN=hapi upload' certs.txt || { echo '::error::APK not signed with the fork upload key'; exit 1; }
+          # Identity is the certificate, not its subject: every APK published since 0.0.6
+          # carries this digest, and in-place upgrades only work while it stays the same
+          # (docs/UPSTREAM.md §5).
+          grep -qi 'dc202da560c233bfe0338d877877feedd9a67dcca4152b33721c201978f57905' certs.txt \
+            || { echo '::error::APK is not signed with the Berry-HAPI upload key'; exit 1; }
       - name: Verify the APK's version code is not the no-history fallback
         run: |
           set -euo pipefail
@@ -262,9 +268,11 @@ jobs:
           if [ "$tag" = "latest" ]; then
             # Rolling asset: fixed name so each build replaces it instead of
             # piling up dated files; the embedded versionCode still increases.
-            name="hapi-android-latest.apk"
+            name="berry-hapi-android-latest.apk"
           else
-            name="hapi-android-${{ steps.aver.outputs.v }}-${{ steps.aver.outputs.vc }}.apk"
+            # `…-<versionCode>.apk`: that trailing integer is what the in-app updater
+            # compares (UpdateReleaseNames.apkVersionCode).
+            name="berry-hapi-android-${{ steps.aver.outputs.v }}-stack-${{ steps.aver.outputs.vc }}.apk"
           fi
           cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/stage/$name"
       - uses: actions/upload-artifact@v4
@@ -517,11 +525,16 @@ jobs:
             (installs the rolling `latest` release)
 
             ## Android
-            `hapi-android-*.apk` — native Android client (Android 8.0+), built from the
-            same commit and signed with this fork's upload key. Firebase-free build: all
-            session features work; FCM push is unavailable. Pair with your hub via the
-            web **Settings → Companion pairing** QR, a `hapicompanion://bind` link, or
-            manual hub URL + access token (HTTPS required).
+            `berry-hapi-android-*.apk` — the Berry-HAPI client (Android 8.0+,
+            `com.berry.hapi`, Berry Design), built from this commit and signed with the
+            fork's Berry upload key. Firebase-free build: all session features work; FCM
+            push is unavailable. Pair with your hub via the web
+            **Settings → Companion pairing** QR, a `hapicompanion://bind` link, or manual
+            hub URL + access token (HTTPS required).
+
+            The file name ends in the APK's `versionCode`: the in-app updater compares it
+            with the installed one, so `…-1797093679.apk` upgrades a build below it and
+            nothing below it.
 
             `hapi-web-*.apk` — WebView shell (`run.hapi.web`): the hub's web UI in a
             minimal wrapper with three-layer static serving (OTA > bundled > network) and

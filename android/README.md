@@ -1,14 +1,18 @@
-# HAPI Android
+# Berry-HAPI Android
 
-Native Android client (Kotlin + Jetpack Compose) for the HAPI hub. Fully
-independent from the web app; shares the
-[client contract](../docs/api/client-contract/index.md) and the web-generated
-golden fixtures (`shared/fixtures/`).
+The Berry Bot fork's Android client (Kotlin + Jetpack Compose): app name
+**Berry-HAPI**, `applicationId` `com.berry.hapi`, visual language
+[Berry Design](docs/BERRY_DESIGN_SPEC.md). It replaces upstream's
+`run.hapi.companion` client in this branch — that app is not built here
+(see [../docs/UPSTREAM.md](../docs/UPSTREAM.md)). Fully independent from the web
+app; shares the [client contract](../docs/api/client-contract/index.md) and the
+web-generated golden fixtures (`shared/fixtures/`).
 
-End users: install HAPI from [Google Play](https://play.google.com/store/apps/details?id=run.hapi.companion).
-This README covers development builds.
+End users: install from the [fork's releases](https://github.com/miuiadmin/berry-bot/releases)
+(`berry-hapi-android-<version>-<versionCode>.apk`), which is also the feed the
+in-app updater reads. This README covers development builds.
 
-- **applicationId**: `run.hapi.companion` · **minSdk** 26 · **target/compileSdk** 36
+- **applicationId**: `com.berry.hapi` · **minSdk** 26 · **target/compileSdk** 36
 - **Toolchain**: Gradle 8.14.2 (wrapper) · AGP 8.11.1 · Kotlin 2.1.21 · Compose BOM 2025.05.00 · JDK 17+ (CI uses 21)
 
 ## Current capabilities
@@ -95,6 +99,27 @@ only the needed projects:
 CI (`.github/workflows/android.yml`) runs protocol/data/app unit tests,
 `:app:assembleDebug`, `:app:lintDebug`, and Compose instrumentation on API 29
 and API 36 for PRs touching `android/**` or `shared/fixtures/**`.
+
+### Local chat preview APK
+
+To test changes on a phone without replacing the installed app, build the
+opt-in `candidate` variant from `android/`. It installs as **HAPI Chat Preview**
+(`run.hapi.companion.candidate`) alongside `run.hapi.companion` and uses a local
+Android debug signature. It is not an official upgrade or a release benchmark
+for R8. It has separate app storage, no Firebase configuration, and no in-app
+release updater. Open it directly and pair via its in-app QR or manual pairing;
+the normal `hapicompanion://bind` link remains with the regular app.
+
+```sh
+./gradlew -PhapiLocalCandidate=true -PberryVersionName=0.1.0-chat-perf-rc1 \
+  -PhapiTestBuildType=candidate :app:assembleCandidate :app:assembleCandidateAndroidTest
+adb install app/build/outputs/apk/candidate/app-candidate.apk
+```
+
+Smoke-test a cold conversation, three-line send and acknowledgement, and
+scrolling older history before requesting a separately signed release. The
+candidate variant is not registered by default and is incompatible with
+`hapiOfficialBuild=true`.
 
 ### Protocol conformance fixtures
 

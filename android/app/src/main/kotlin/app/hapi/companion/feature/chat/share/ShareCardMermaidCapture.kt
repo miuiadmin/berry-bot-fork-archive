@@ -8,7 +8,9 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -151,6 +153,7 @@ internal object ShareCardMermaidCapture {
             bridge?.release()
             val target = view ?: return
             view = null
+            runCatching { (target.parent as? ViewGroup)?.removeView(target) }
             runCatching { target.stopLoading() }
             runCatching { target.destroy() }
         }
@@ -188,17 +191,26 @@ internal object ShareCardMermaidCapture {
             // The document reports its height right after this callback; asking
             // once more covers a report that was dropped before it landed.
             if (measuredHeight() <= 0) {
-                view?.evaluateJavascript(
-                    "(function(){var b=document.body;return Math.max(" +
-                        "document.documentElement?document.documentElement.scrollHeight:0," +
-                        "b?b.scrollHeight:0)|0})()",
-                ) { value ->
-                    value?.trim('"')?.toIntOrNull()?.let { px -> if (px > 0) heightReporter(px) }
+                runCatching {
+                    view?.evaluateJavascript(
+                        "(function(){var b=document.body;return Math.max(" +
+                            "document.documentElement?document.documentElement.scrollHeight:0," +
+                            "b?b.scrollHeight:0)|0})()",
+                    ) { value ->
+                        value?.trim('"')?.toIntOrNull()?.let { px -> if (px > 0) heightReporter(px) }
+                    }
                 }
             }
             captureNow()
         }
         val errorReporter: () -> Unit = { finish(null) }
+        val processGoneReporter: () -> Unit = {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                finish(null)
+            } else {
+                main.post { finish(null) }
+            }
+        }
 
         val created = runCatching {
             createView(
@@ -209,6 +221,7 @@ internal object ShareCardMermaidCapture {
                 onHeight = { px -> heightReporter(px) },
                 onRendered = { renderedReporter() },
                 onError = { errorReporter() },
+                onProcessGone = processGoneReporter,
             )
         }.getOrNull()
         if (created == null) {
@@ -255,6 +268,7 @@ internal object ShareCardMermaidCapture {
         onHeight: (Int) -> Unit,
         onRendered: () -> Unit,
         onError: () -> Unit,
+        onProcessGone: () -> Unit,
     ): Pair<WebView, Bridge> {
         val bridge = Bridge(main, onHeight, onRendered, onError)
         val view = WebView(context).apply {
@@ -270,22 +284,7 @@ internal object ShareCardMermaidCapture {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             addJavascriptInterface(bridge, "MermaidBridge")
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView,
-                    request: WebResourceRequest,
-                ): WebResourceResponse? = when (request.url.scheme?.lowercase()) {
-                    "http", "https", "ws", "wss" -> WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        ByteArrayInputStream(ByteArray(0)),
-                    )
-
-                    else -> super.shouldInterceptRequest(view, request)
-                }
-
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
-            }
+            webViewClient = ShareCardMermaidWebViewClient(onProcessGone = onProcessGone)
         }
         // Laid out before the document loads: the page then measures and wraps
         // its diagram at the width the card will draw it at, so the height it
@@ -311,5 +310,39 @@ internal object ShareCardMermaidCapture {
         view.layout(0, 0, width, height)
         view.draw(canvas)
         return bitmap
+    }
+}
+
+/**
+ * Offline [WebViewClient] for [ShareCardMermaidCapture] that handles Chromium
+ * renderer termination gracefully (returns `true`, detaches and destroys the
+ * WebView, then settles the capture as `null`).
+ */
+internal class ShareCardMermaidWebViewClient(
+    private val onProcessGone: () -> Unit,
+) : WebViewClient() {
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest,
+    ): WebResourceResponse? = when (request.url.scheme?.lowercase()) {
+        "http", "https", "ws", "wss" -> WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            ByteArrayInputStream(ByteArray(0)),
+        )
+
+        else -> super.shouldInterceptRequest(view, request)
+    }
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        if (view != null) {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            runCatching { view.stopLoading() }
+            runCatching { view.destroy() }
+        }
+        onProcessGone()
+        return true
     }
 }

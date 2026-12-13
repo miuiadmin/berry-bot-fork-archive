@@ -8,13 +8,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.text.format.DateUtils
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -75,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -147,6 +153,7 @@ import app.hapi.companion.ui.components.HapiActionMenuHeading
 import app.hapi.companion.ui.components.HapiActionMenuItem
 import app.hapi.companion.ui.components.rememberLoopFraction
 import app.hapi.companion.ui.components.rememberPulseAlpha
+import app.hapi.companion.ui.components.rememberReducedMotion
 import app.hapi.companion.ui.components.rememberSpinnerTurns
 import app.hapi.companion.ui.components.HapiButton
 import app.hapi.companion.ui.components.HapiButtonSize
@@ -171,6 +178,7 @@ import app.hapi.data.store.BotListState
 import app.hapi.protocol.wire.AttachedJob
 import app.hapi.protocol.wire.AttachedJobPrimaryState
 import app.hapi.protocol.wire.botOwningSession
+import app.hapi.protocol.wire.listableBots
 import app.hapi.protocol.wire.PrChipDisplayProfile
 import app.hapi.protocol.wire.getPrimaryGithubPrRef
 import app.hapi.protocol.wire.PendingRequest
@@ -292,6 +300,32 @@ fun SessionListScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val botListState by viewModel.botListState.collectAsState()
+    val initialScroll = remember(viewModel) { viewModel.savedScroll }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScroll?.index ?: 0,
+        initialFirstVisibleItemScrollOffset = initialScroll?.offset ?: 0,
+    )
+    var navigatingToChat by remember { mutableStateOf(false) }
+    val saveCurrentScroll = {
+        Snapshot.withoutReadObservation {
+            val anchors = anchorSnapshot(listState.layoutInfo).anchors
+            if (anchors.isNotEmpty() || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                viewModel.savedScroll = SavedSessionListScroll(
+                    index = listState.firstVisibleItemIndex,
+                    offset = listState.firstVisibleItemScrollOffset,
+                    anchors = anchors,
+                )
+            }
+        }
+    }
+    LaunchedEffect(navigatingToChat) {
+        if (!navigatingToChat) return@LaunchedEffect
+        delay(600L)
+        navigatingToChat = false
+    }
+    val (returningSessionId, markReturningSession) = rememberReturningSessionHighlight(
+        selectedSessionId = state.selectedSessionId,
+    )
     // The content search is on (web `contentSearchActive`): content scope
     // with a non-blank query — the state whose banners and empty state this
     // screen draws. The bots' shortcut hides under any text query, either
@@ -352,6 +386,7 @@ fun SessionListScreen(
                 // P6s: the list polls by itself only while the process is in front of the operator, and coming
                 // back is the one moment worth a silent catch-up read (web's `visibilitychange` resync).
                 Lifecycle.Event.ON_RESUME -> {
+                    navigatingToChat = false
                     viewModel.refreshTimeZone()
                     viewModel.onForeground()
                 }
@@ -444,6 +479,9 @@ fun SessionListScreen(
     // Reopen may hand back a superseding id — open whatever the hub returned.
     LaunchedEffect(viewModel) {
         viewModel.reopened.collect { sessionId ->
+            saveCurrentScroll()
+            navigatingToChat = true
+            markReturningSession(sessionId)
             viewModel.onSessionOpened(sessionId)
             onOpenSession(sessionId, null)
         }
@@ -521,54 +559,75 @@ fun SessionListScreen(
                         }
                     }
                     if (state.rows.isEmpty()) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            if (showBotsSection) {
-                                BotsSection(
-                                    state = botListState,
-                                    onOpenSession = { sessionId ->
-                                        viewModel.onSessionOpened(sessionId)
-                                        onOpenSession(sessionId, null)
-                                    },
-                                    onArchiveBot = viewModel::archiveBot,
-                                    onRetry = viewModel::refreshBots,
-                                    modifier = Modifier.padding(horizontal = 6.dp),
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                val contentSearch = state.contentSearch
-                                val showContentEmpty = contentSearchActive && (
-                                    contentSearch is ContentSearchState.TooShort ||
-                                        (
-                                            contentSearch is ContentSearchState.Ready &&
-                                                !contentSearch.hasPotentiallyIncompleteResults
-                                            )
+                        val hasBots = showBotsSection && hasVisibleBotsSection(botListState)
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val viewportHeight = if (constraints.hasBoundedHeight) maxHeight else 220.dp
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                if (showBotsSection) {
+                                    BotsSection(
+                                        state = botListState,
+                                        onOpenSession = { sessionId ->
+                                            saveCurrentScroll()
+                                            navigatingToChat = true
+                                            markReturningSession(sessionId)
+                                            viewModel.onSessionOpened(sessionId)
+                                            onOpenSession(sessionId, null)
+                                        },
+                                        onArchiveBot = viewModel::archiveBot,
+                                        onRetry = viewModel::refreshBots,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                        collapsed = state.botsCollapsed,
+                                        onToggleCollapsed = { viewModel.setBotsSectionCollapsed(!state.botsCollapsed) },
+                                        compactRows = state.compactRows,
                                     )
-                                when {
-                                    // The lens is still reading (or failed): the line above
-                                    // says so, and "nothing matches" would be a guess about
-                                    // ids it has not read yet (web guards the same way).
-                                    state.scratchlistPending -> Box(Modifier)
-                                    state.isSearching -> SearchEmptyState(
-                                        query = state.searchQuery,
-                                        excluding = state.isExcluding,
-                                    )
-                                    contentSearchActive -> if (showContentEmpty) {
-                                        ContentSearchEmptyState(contentSearch)
-                                    } else {
-                                        // Loading/error/incomplete already have their
-                                        // banner above; the web shows no empty text there.
-                                        Box(Modifier)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = if (hasBots) minOf(viewportHeight, 220.dp) else viewportHeight),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val contentSearch = state.contentSearch
+                                    val showContentEmpty = contentSearchActive && (
+                                        contentSearch is ContentSearchState.TooShort ||
+                                            (
+                                                contentSearch is ContentSearchState.Ready &&
+                                                    !contentSearch.hasPotentiallyIncompleteResults
+                                                )
+                                        )
+                                    when {
+                                        // The lens is still reading (or failed): the line above
+                                        // says so, and "nothing matches" would be a guess about
+                                        // ids it has not read yet (web guards the same way).
+                                        state.scratchlistPending -> Box(Modifier)
+                                        state.isSearching -> SearchEmptyState(
+                                            query = state.searchQuery,
+                                            excluding = state.isExcluding,
+                                            scrollable = false,
+                                        )
+                                        contentSearchActive -> if (showContentEmpty) {
+                                            ContentSearchEmptyState(contentSearch, scrollable = false)
+                                        } else {
+                                            // Loading/error/incomplete already have their
+                                            // banner above; the web shows no empty text there.
+                                            Box(Modifier)
+                                        }
+                                        state.showUnreadOnly -> UnreadEmptyState(scrollable = false)
+                                        state.showActiveOnly -> ActiveEmptyState(scrollable = false)
+                                        else -> EmptyState(
+                                            hasLoaded = state.hasLoaded,
+                                            isOffline = state.isOffline,
+                                            hasDateFilter = state.dateRange != null,
+                                            hasFilters = state.hasActiveFilters,
+                                            onNewSession = onNewSession,
+                                            onBrowse = onBrowse,
+                                            scrollable = false,
+                                        )
                                     }
-                                    state.showUnreadOnly -> UnreadEmptyState()
-                                    state.showActiveOnly -> ActiveEmptyState()
-                                    else -> EmptyState(
-                                        hasLoaded = state.hasLoaded,
-                                        isOffline = state.isOffline,
-                                        hasDateFilter = state.dateRange != null,
-                                        hasFilters = state.hasActiveFilters,
-                                        onNewSession = onNewSession,
-                                        onBrowse = onBrowse,
-                                    )
                                 }
                             }
                         }
@@ -577,6 +636,7 @@ fun SessionListScreen(
                             sections = state.sections,
                             previewLimit = state.sessionPreviewLimit,
                             selectedSessionId = state.selectedSessionId,
+                            returningSessionId = returningSessionId,
                             detailedStatus = state.detailedStatus,
                             // Anything filtering — a text query in either
                             // scope, a date range, or a lens — unfolds what
@@ -597,22 +657,41 @@ fun SessionListScreen(
                             // The hub's clock, not the phone's: every "3m ago" and every stale job on these rows.
                             clockNow = viewModel::nowMillis,
                             claimClockNow = viewModel::hubNowMillis,
-                            botsHeader = if (showBotsSection) {
+                            botsCollapsed = state.botsCollapsed,
+                            botsCount = if (showBotsSection) {
+                                (botListState as? BotListState.Loaded)?.let { listableBots(it.bots).size } ?: 0
+                            } else {
+                                0
+                            },
+                            botsHeader = if (showBotsSection && hasVisibleBotsSection(botListState)) {
                                 {
+                                    val skipAnchor = LocalSkipNextListAnchor.current
                                     BotsSection(
                                         state = botListState,
                                         onOpenSession = { sessionId ->
+                                            saveCurrentScroll()
+                                            navigatingToChat = true
+                                            markReturningSession(sessionId)
                                             viewModel.onSessionOpened(sessionId)
                                             onOpenSession(sessionId, null)
                                         },
                                         onArchiveBot = viewModel::archiveBot,
                                         onRetry = viewModel::refreshBots,
+                                        collapsed = state.botsCollapsed,
+                                        onToggleCollapsed = {
+                                            skipAnchor?.invoke()
+                                            viewModel.setBotsSectionCollapsed(!state.botsCollapsed)
+                                        },
+                                        compactRows = state.compactRows,
                                     )
                                 }
                             } else {
                                 null
                             },
                             onOpen = { sessionId, target ->
+                                saveCurrentScroll()
+                                navigatingToChat = true
+                                markReturningSession(sessionId)
                                 viewModel.onSessionOpened(sessionId)
                                 onOpenSession(sessionId, target)
                             },
@@ -653,6 +732,12 @@ fun SessionListScreen(
                             // `handleCopyPath`); the button marks the copy with a check.
                             onCopyGroupPath = { directory -> clipboard.setText(AnnotatedString(directory)) },
                             onNewSessionInGroup = onNewSessionInGroup,
+                            listState = listState,
+                            restoredAnchors = initialScroll?.anchors,
+                            onSaveScroll = { idx, off, anchors ->
+                                viewModel.savedScroll = SavedSessionListScroll(idx, off, anchors)
+                            },
+                            suppressScrollCorrection = navigatingToChat,
                         )
                     }
                 }
@@ -1513,7 +1598,14 @@ internal fun structureFingerprint(
     previewLimit: Int,
     selectedSessionId: String?,
     keepUnreadSessionsVisible: Boolean,
+    botsCollapsed: Boolean = false,
+    botsVisible: Boolean = false,
+    botsCount: Int = 0,
 ): String = buildString {
+    append(if (botsCollapsed) "B;" else "b;")
+    append(if (botsVisible) "V" else "v")
+    append(botsCount)
+    append(';')
     append(if (pinnedCollapsed) "P;" else "p;")
     append(if (inProgressCollapsed) "I;" else "i;")
     append(if (searching) "S;" else "s;")
@@ -1622,6 +1714,11 @@ internal fun SessionRows(
     previewLimit: Int = DisplaySettings.DEFAULT_SESSION_PREVIEW_LIMIT,
     /** The open session; no fold hides it. */
     selectedSessionId: String? = null,
+    /**
+     * The session currently being pushed into or returning from on single-pane phones:
+     * wears the unified full-card press highlight through push/pop and fades out on ON_RESUME.
+     */
+    returningSessionId: String? = null,
     /** "Status: detailed": marks without the "pending" word, plus the schedule and task marks. */
     detailedStatus: Boolean = false,
     /** Anything filtering — a query, a date range, a lens: nothing stays folded under it (web `isFiltering`). */
@@ -1651,6 +1748,10 @@ internal fun SessionRows(
     compactRows: Boolean = false,
     /** Show corner presence badge on session icon (web default `true`). */
     showPresenceBadge: Boolean = true,
+    /** Collapsed state of the top Bots section (part of list structure for scroll anchoring). */
+    botsCollapsed: Boolean = false,
+    /** Number of listable bots rendered inside [botsHeader] (part of list structure for scroll anchoring). */
+    botsCount: Int = 0,
     /** Optional top Bots section header rendered above session sections. */
     botsHeader: (@Composable () -> Unit)? = null,
     /** A fixed clock, for specimens; null = the list's own, ticked once a minute. */
@@ -1666,6 +1767,12 @@ internal fun SessionRows(
     claimClockNow: () -> Long? = { null },
     /** The list's scroll state, kept here so the anchor can read and move it. */
     listState: LazyListState = rememberLazyListState(),
+    /** Anchor snapshot captured before leaving the list, used to restore exact pixel position on return. */
+    restoredAnchors: List<Pair<Any, Int>>? = null,
+    /** Persists the current scroll position and visible anchors on dispose. */
+    onSaveScroll: ((index: Int, offset: Int, anchors: List<Pair<Any, Int>>) -> Unit)? = null,
+    /** True while navigating away to a chat so exit-transition state churn never fights scroll. */
+    suppressScrollCorrection: Boolean = false,
 ) {
     val tick = if (nowMs == null) rememberMinuteNow(clockNow) else null
     val now = nowMs ?: tick?.value ?: 0L
@@ -1690,27 +1797,107 @@ internal fun SessionRows(
     // with whatever landed at that index instead of staying with what the
     // reader was looking at.
     //
-    // The snapshot is taken here, in the recomposition that carries the new
-    // sections, while `layoutInfo` still describes the old ones; the
-    // correction runs once the new rows have measured, and only when the
-    // reader is not scrolling themselves (a correction never fights a
-    // finger). At the very top nothing is held (web `scrollTop <= 0`).
-    val structure = remember(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible) {
-        structureFingerprint(sections, pinnedCollapsed, inProgressCollapsed, unfolded, searching, previewLimit, selectedSessionId, keepUnreadSessionsVisible)
+    // User-initiated fold/unfold taps bypass the anchor correction so sections
+    // expand naturally downward from the tapped header with zero scroll jump.
+    val botsVisible = botsHeader != null
+    val structure = remember(
+        sections,
+        pinnedCollapsed,
+        inProgressCollapsed,
+        unfolded,
+        searching,
+        previewLimit,
+        selectedSessionId,
+        keepUnreadSessionsVisible,
+        botsCollapsed,
+        botsVisible,
+        botsCount,
+    ) {
+        structureFingerprint(
+            sections,
+            pinnedCollapsed,
+            inProgressCollapsed,
+            unfolded,
+            searching,
+            previewLimit,
+            selectedSessionId,
+            keepUnreadSessionsVisible,
+            botsCollapsed = botsCollapsed,
+            botsVisible = botsVisible,
+            botsCount = botsCount,
+        )
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnSaveScroll by rememberUpdatedState(onSaveScroll)
+    val latestSuppressScrollCorrection by rememberUpdatedState(suppressScrollCorrection)
+    DisposableEffect(listState) {
+        onDispose {
+            if (latestSuppressScrollCorrection) return@onDispose
+            val save = latestOnSaveScroll ?: return@onDispose
+            Snapshot.withoutReadObservation {
+                val anchors = anchorSnapshot(listState.layoutInfo).anchors
+                if (anchors.isNotEmpty() || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    save(
+                        listState.firstVisibleItemIndex,
+                        listState.firstVisibleItemScrollOffset,
+                        anchors,
+                    )
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        val anchors = restoredAnchors
+        if (anchors.isNullOrEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        if (listState.layoutInfo.visibleItemsInfo.isEmpty()) {
+            withFrameNanos { }
+        }
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        val correction = anchorScrollCorrection(anchors, listState.layoutInfo.visibleItemsInfo)
+        if (correction != null && correction != 0f) {
+            listState.scrollBy(correction)
+        }
     }
     var anchoredStructure by remember { mutableStateOf<String?>(null) }
     var pendingAnchor by remember { mutableStateOf<ListAnchorSnapshot?>(null) }
+    var skipNextAnchorCorrection by remember { mutableStateOf(false) }
+    val markManualStructureChange: () -> Unit = {
+        skipNextAnchorCorrection = true
+        pendingAnchor = null
+    }
+    var foldRestoreTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var foldRestoreSeq by remember { mutableStateOf(0) }
     if (structure != anchoredStructure) {
+        val hadPrevious = anchoredStructure != null
         anchoredStructure = structure
-        // Read without observation: a plain read of `layoutInfo` in
-        // composition would subscribe the whole list to every scroll frame.
-        pendingAnchor = Snapshot.withoutReadObservation {
-            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
-                null
-            } else {
-                anchorSnapshot(listState.layoutInfo)
+        if (!hadPrevious) {
+            pendingAnchor = null
+        } else if (skipNextAnchorCorrection) {
+            skipNextAnchorCorrection = false
+            pendingAnchor = null
+        } else if (suppressScrollCorrection) {
+            pendingAnchor = null
+        } else {
+            // Read without observation: a plain read of `layoutInfo` in
+            // composition would subscribe the whole list to every scroll frame.
+            pendingAnchor = Snapshot.withoutReadObservation {
+                if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                    null
+                } else {
+                    anchorSnapshot(listState.layoutInfo)
+                }
             }
         }
+    }
+    LaunchedEffect(skipNextAnchorCorrection) {
+        if (!skipNextAnchorCorrection) return@LaunchedEffect
+        // If a tap caused no structural change (e.g. a filter keeps sections
+        // forced open), clear the one-shot suppression so a subsequent SSE
+        // reorder still anchors normally.
+        withFrameNanos { }
+        withFrameNanos { }
+        skipNextAnchorCorrection = false
     }
     LaunchedEffect(structure) {
         val snapshot = pendingAnchor ?: return@LaunchedEffect
@@ -1720,8 +1907,24 @@ internal fun SessionRows(
         withFrameNanos { }
         withFrameNanos { }
         if (listState.isScrollInProgress) return@LaunchedEffect
+        if (latestSuppressScrollCorrection || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            return@LaunchedEffect
+        }
         val correction = anchorScrollCorrection(snapshot.anchors, listState.layoutInfo.visibleItemsInfo)
         if (correction != null && correction != 0f) listState.scrollBy(correction)
+    }
+    LaunchedEffect(foldRestoreSeq) {
+        val (targetIndex, targetOffset) = foldRestoreTarget ?: return@LaunchedEffect
+        foldRestoreTarget = null
+        if (!listState.isScrollInProgress) {
+            listState.scrollToItem(targetIndex, targetOffset)
+        }
+        withFrameNanos { }
+        if (!listState.isScrollInProgress &&
+            (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != targetOffset)
+        ) {
+            listState.scrollToItem(targetIndex, targetOffset)
+        }
     }
 
     CompositionLocalProvider(
@@ -1730,18 +1933,20 @@ internal fun SessionRows(
             showPresenceBadge = showPresenceBadge,
         ),
         LocalSmoothListIndicators provides smoothIndicators,
+        LocalSkipNextListAnchor provides markManualStructureChange,
     ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 6.dp, end = 8.dp, bottom = 8.dp),
     ) {
+        var sectionsSoFar = 0
         if (botsHeader != null) {
+            sectionsSoFar++
             item(key = "bots-section-header", contentType = { HEADER }) {
                 botsHeader()
             }
         }
-        var sectionsSoFar = 0
         // `gap-1`: 4px before every section but the first.
         fun gap(key: String) {
             if (sectionsSoFar++ > 0) item(key = "gap-$key", contentType = { SPACER }) { Spacer(Modifier.height(4.dp)) }
@@ -1757,7 +1962,10 @@ internal fun SessionRows(
                             collapsed = pinnedCollapsed,
                             forcedOpen = searching,
                             pinned = true,
-                            onToggle = { onToggleSection(SessionSectionKind.PINNED, !pinnedCollapsed) },
+                            onToggle = {
+                                if (!searching) markManualStructureChange()
+                                onToggleSection(SessionSectionKind.PINNED, !pinnedCollapsed)
+                            },
                         )
                     }
                     // `ml-3 pl-1 py-1 gap-0.5`: the rows 2px apart, 4px above
@@ -1789,6 +1997,7 @@ internal fun SessionRows(
                                         showPrChip = showPrChip,
                                         prChipDisplay = prChipDisplay,
                                         selected = row.id == selectedSessionId,
+                                        isOpeningHighlight = row.id == returningSessionId,
                                     )
                                 }
                             }
@@ -1805,7 +2014,10 @@ internal fun SessionRows(
                             collapsed = inProgressCollapsed,
                             forcedOpen = searching,
                             pulsingDot = true,
-                            onToggle = { onToggleSection(SessionSectionKind.IN_PROGRESS, !inProgressCollapsed) },
+                            onToggle = {
+                                if (!searching) markManualStructureChange()
+                                onToggleSection(SessionSectionKind.IN_PROGRESS, !inProgressCollapsed)
+                            },
                         )
                     }
                     if (!inProgressCollapsed || searching) {
@@ -1838,6 +2050,7 @@ internal fun SessionRows(
                                             showPrChip = showPrChip,
                                             prChipDisplay = prChipDisplay,
                                             selected = row.id == selectedSessionId,
+                                            isOpeningHighlight = row.id == returningSessionId,
                                         )
                                     }
                                 }
@@ -1875,6 +2088,7 @@ internal fun SessionRows(
                             showPrChip = showPrChip,
                             prChipDisplay = prChipDisplay,
                             selected = row.id == selectedSessionId,
+                            isOpeningHighlight = row.id == returningSessionId,
                         )
                     }
                 }
@@ -1883,28 +2097,28 @@ internal fun SessionRows(
                     val key = section.key.orEmpty()
                     val rows = section.rows
                     gap(key)
-                    // Sticky over the rows that scroll under it (web `sticky
-                    // top-0 z-10 bg-[bg]`). Keyed by the GROUP key, not the
-                    // title — two machines sharing a directory name would
-                    // collide on a title-derived key.
-                    stickyHeader(key = "header-dir-$key", contentType = { HEADER }) {
-                        Surface(color = MaterialTheme.hapiTokens.bg) {
-                            DirectoryGroupHeader(
-                                title = section.title.orEmpty(),
-                                count = rows.size,
-                                collapsed = section.collapsed,
-                                onToggle = { section.key?.let(onToggleGroup) },
-                                onLongPress = { at ->
-                                    onGroupLongPress(
-                                        key,
-                                        section.displayName ?: section.title.orEmpty(),
-                                        key.substringAfter("::"),
-                                        at,
-                                    )
-                                },
-                                tag = "directory-header-$key",
-                            )
-                        }
+                    // Plain item (consistent with PINNED, IN_PROGRESS and Bots):
+                    // expanding inserts child rows strictly below the header so
+                    // it never jumps or gets swallowed by sticky pinning.
+                    item(key = "header-dir-$key", contentType = { HEADER }) {
+                        DirectoryGroupHeader(
+                            title = section.title.orEmpty(),
+                            count = rows.size,
+                            collapsed = section.collapsed,
+                            onToggle = {
+                                markManualStructureChange()
+                                section.key?.let(onToggleGroup)
+                            },
+                            onLongPress = { at ->
+                                onGroupLongPress(
+                                    key,
+                                    section.displayName ?: section.title.orEmpty(),
+                                    key.substringAfter("::"),
+                                    at,
+                                )
+                            },
+                            tag = "directory-header-$key",
+                        )
                     }
                     // Collapsed groups keep their rows in the section (counts and
                     // tests see the full group); only rendering skips them.
@@ -1939,6 +2153,7 @@ internal fun SessionRows(
                                         showPrChip = showPrChip,
                                         prChipDisplay = prChipDisplay,
                                         selected = row.id == selectedSessionId,
+                                        isOpeningHighlight = row.id == returningSessionId,
                                     )
                                 }
                             }
@@ -1948,8 +2163,26 @@ internal fun SessionRows(
                                 FoldButtons(
                                     collapseCount = preview.collapseCount,
                                     expandCount = preview.expandCount,
-                                    onMore = { unfolded = unfolded + (key to SessionPreviewFold.next(limit, previewLimit, rows.size)) },
-                                    onFewer = { unfolded = unfolded + (key to SessionPreviewFold.previous(limit, previewLimit)) },
+                                    onMore = {
+                                        val foldAtTop = Snapshot.withoutReadObservation {
+                                            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                            if (first?.key == "fold-$key") {
+                                                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                        markManualStructureChange()
+                                        unfolded = unfolded + (key to SessionPreviewFold.next(limit, previewLimit, rows.size))
+                                        if (foldAtTop != null) {
+                                            foldRestoreTarget = foldAtTop
+                                            foldRestoreSeq += 1
+                                        }
+                                    },
+                                    onFewer = {
+                                        markManualStructureChange()
+                                        unfolded = unfolded + (key to SessionPreviewFold.previous(limit, previewLimit))
+                                    },
                                 )
                             }
                         }
@@ -2130,6 +2363,9 @@ private val LocalSessionRowDisplayPrefs = androidx.compose.runtime.compositionLo
  */
 private val LocalSmoothListIndicators = androidx.compose.runtime.compositionLocalOf { true }
 
+/** Hook allowing top-level headers inside [SessionRows] (e.g. BotsSection) to suppress the next scroll-anchor correction on manual fold/unfold. */
+private val LocalSkipNextListAnchor = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * The header of the pinned and of the in-progress section (web
  * `renderPinnedSection`): a 32px row — 6 above and below a 20px line — of
@@ -2200,7 +2436,7 @@ private fun SectionHeader(
 
 /** `({count})`: 11px in the hint color, its digits in step. */
 @Composable
-private fun CountLabel(count: Int) {
+internal fun CountLabel(count: Int) {
     Text(
         text = "($count)",
         style = MaterialTheme.typography.labelSmall.copy(
@@ -2218,7 +2454,7 @@ private fun CountLabel(count: Int) {
 
 /** The web's 14px chevron: pointing down, or a quarter turn back to the right when collapsed. */
 @Composable
-private fun Chevron(collapsed: Boolean) {
+internal fun Chevron(collapsed: Boolean) {
     Icon(
         imageVector = HapiIcons.ChevronDown,
         contentDescription = stringResource(if (collapsed) R.string.sessions_group_expand else R.string.sessions_group_collapse),
@@ -2764,6 +3000,10 @@ private fun SessionRow(
      */
     selected: Boolean = false,
     /**
+     * Transient iOS-style push/pop highlight for the row being opened or returned from on phones.
+     */
+    isOpeningHighlight: Boolean = false,
+    /**
      * The row's own trailing quick actions (web `.session-row-quick-action`,
      * P6r): archive an active row, unpin a pinned one, without the long press.
      * Null hides the button; the list hands the archive the same confirmation
@@ -2795,6 +3035,33 @@ private fun SessionRow(
     val tokens = MaterialTheme.hapiTokens
     val extended = MaterialTheme.hapi
     val selectedHint = sessionRowSelectedHint(tokens)
+    // Single unified full-card highlight layer (no Material3 radial ripple split):
+    // press engages crisply (60ms) and release/return fades softly (260ms), respecting reduced motion.
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val reducedMotion = rememberReducedMotion()
+    val targetBackground = sessionRowBackgroundColor(
+        tokens = tokens,
+        selected = selected,
+        pressed = isPressed,
+        openingHighlight = isOpeningHighlight,
+    )
+    val animatedBackground by animateColorAsState(
+        targetValue = targetBackground,
+        animationSpec = when {
+            reducedMotion -> snap()
+            isPressed || isOpeningHighlight || selected -> tween(
+                durationMillis = SESSION_ROW_PRESS_IN_MILLIS,
+                easing = FastOutSlowInEasing,
+            )
+            else -> tween(
+                durationMillis = SESSION_ROW_HIGHLIGHT_FADE_OUT_MILLIS,
+                easing = FastOutSlowInEasing,
+            )
+        },
+        label = "session-row-bg",
+    )
+    val rowBackground = if (reducedMotion) targetBackground else animatedBackground
     CompositionLocalProvider(
         LocalHapiTokens provides if (selected) tokens.copy(hint = selectedHint) else tokens,
         LocalHapiExtendedColors provides if (selected) extended.copy(hint = selectedHint) else extended,
@@ -2804,7 +3071,7 @@ private fun SessionRow(
             .testTag("session-row-${row.id}")
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) sessionRowSelectedBackground(tokens) else Color.Transparent)
+            .background(rowBackground)
             .onGloballyPositioned { position = it }
             .pointerInput(row.id) {
                 awaitEachGesture {
@@ -2836,6 +3103,8 @@ private fun SessionRow(
                 }
             }
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 onClick = {
                     onOpen(row.id, row.contentHit?.let { ChatOpenTarget(messageId = it.messageId, messageQuery = it.messageQuery) })
                 },
@@ -2953,6 +3222,67 @@ private fun SessionQuickAction(
     }
 }
 
+internal const val SESSION_ROW_PRESS_IN_MILLIS: Int = 60
+internal const val SESSION_ROW_HIGHLIGHT_FADE_OUT_MILLIS: Int = 260
+internal const val SESSION_ROW_RETURN_HOLD_MILLIS: Long = 120L
+
+/**
+ * Tracks the session row being opened or returned from on single-pane screens, mirroring
+ * iOS UITableViewCell push/pop highlight behaviour: stays highlighted across the push/pop
+ * transitions, holds briefly (~120ms) on ON_RESUME so the eye spots the row just exited,
+ * then clears so the row fades out smoothly over 260ms (immediately under reduced motion).
+ */
+@Composable
+internal fun rememberReturningSessionHighlight(
+    selectedSessionId: String? = null,
+): Pair<String?, (String) -> Unit> {
+    var returningSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFadeSessionId by remember { mutableStateOf<String?>(null) }
+    var resumeTick by remember { mutableStateOf(0) }
+    val reducedMotion = rememberReducedMotion()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(selectedSessionId) {
+        if (selectedSessionId != null && returningSessionId != null) {
+            returningSessionId = null
+            pendingFadeSessionId = null
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val active = returningSessionId
+                if (active != null) {
+                    pendingFadeSessionId = active
+                    resumeTick++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(resumeTick, pendingFadeSessionId) {
+        val target = pendingFadeSessionId ?: return@LaunchedEffect
+        if (!reducedMotion) {
+            delay(SESSION_ROW_RETURN_HOLD_MILLIS)
+        }
+        if (returningSessionId == target) {
+            returningSessionId = null
+        }
+        if (pendingFadeSessionId == target) {
+            pendingFadeSessionId = null
+        }
+    }
+
+    val markOpening: (String) -> Unit = { sessionId ->
+        pendingFadeSessionId = null
+        returningSessionId = if (sessionId == selectedSessionId) null else sessionId
+    }
+    return returningSessionId to markOpening
+}
+
 /**
  * The current row's fill — web `.session-list-row:has(> .session-list-item[aria-current="page"])`
  * (`index.css`): `color-mix(in srgb, var(--app-fg) 16%, var(--app-bg))`.
@@ -2960,6 +3290,21 @@ private fun SessionQuickAction(
  * that canvas, so the alpha composites over exactly the `--app-bg` term.
  */
 internal fun sessionRowSelectedBackground(tokens: HapiTokenSet): Color = tokens.fg.copy(alpha = 0.16f)
+
+/** Unified single-layer full-card highlight while pressed or transitioning into/back from chat. */
+internal fun sessionRowPressedBackground(tokens: HapiTokenSet): Color = tokens.fg.copy(alpha = 0.11f)
+
+/** Single authoritative background color for a session row (never stacks two layers). */
+internal fun sessionRowBackgroundColor(
+    tokens: HapiTokenSet,
+    selected: Boolean,
+    pressed: Boolean,
+    openingHighlight: Boolean,
+): Color = when {
+    selected -> sessionRowSelectedBackground(tokens)
+    pressed || openingHighlight -> sessionRowPressedBackground(tokens)
+    else -> Color.Transparent
+}
 
 /**
  * …and its `--app-hint`, which the web lifts to `color-mix(in srgb, var(--app-fg) 75%, var(--app-bg))`
@@ -3769,11 +4114,16 @@ private fun OfflineNotice(lastRefreshedAt: Long?, onRetry: () -> Unit) {
  * would read as if the rows the query named were still there.
  */
 @Composable
-private fun SearchEmptyState(query: String, excluding: Boolean = false) {
+private fun SearchEmptyState(query: String, excluding: Boolean = false, scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3886,11 +4236,16 @@ internal fun ContentSearchIncompleteBanner(hasResults: Boolean) {
  * ones were cut. Never the metadata empty state's words.
  */
 @Composable
-internal fun ContentSearchEmptyState(contentSearch: ContentSearchState) {
+internal fun ContentSearchEmptyState(contentSearch: ContentSearchState, scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3919,11 +4274,16 @@ internal fun ContentSearchEmptyState(contentSearch: ContentSearchState) {
 
 /** Lens on but everything is read — distinct from the plain empty list. */
 @Composable
-private fun UnreadEmptyState() {
+private fun UnreadEmptyState(scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3943,11 +4303,16 @@ private fun UnreadEmptyState() {
 
 /** Lens on but nothing is active — distinct from the plain empty list. */
 @Composable
-private fun ActiveEmptyState() {
+private fun ActiveEmptyState(scrollable: Boolean = true) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3975,13 +4340,19 @@ private fun EmptyState(
     onNewSession: (() -> Unit)? = null,
     /** Web `sessions.empty.browse`: the outline button beside it; null hides it alone. */
     onBrowse: (() -> Unit)? = null,
+    scrollable: Boolean = true,
 ) {
     // verticalScroll keeps the pull-to-refresh gesture available even though
     // there is nothing to scroll.
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .then(
+                if (scrollable) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            )
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

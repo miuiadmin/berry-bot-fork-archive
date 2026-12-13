@@ -110,8 +110,8 @@ class ThreadWaitingRowSpecimenTest {
         assertEquals(293.dp, spinner.top)
         assertEquals(12.dp, spinner.right - spinner.left)
         assertEquals(12.dp, spinner.bottom - spinner.top)
-        assertEquals(line.left + 18.dp, text("Sending…").left)
-        assertEquals(291.dp, text("Sending…").top)
+        assertEquals(line.left + 18.dp, text("Sending").left)
+        assertEquals(291.dp, text("Sending").top)
         // The buttons stand on the 16px line and reach 32: 8 over it at either end, the last at the line's end.
         val edit = box("pending-row-edit")
         assertEquals(314.dp, edit.left)

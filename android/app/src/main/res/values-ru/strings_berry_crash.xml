@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_crash_title">Последний журнал сбоя</string>
+    <string name="berry_crash_expand">Показать стек</string>
+    <string name="berry_crash_collapse">Скрыть стек</string>
+    <string name="berry_crash_copy">Копировать</string>
+    <string name="berry_crash_clear">Очистить</string>
+    <string name="berry_crash_copied">Журнал сбоя скопирован</string>
+    <string name="berry_crash_cleared">Журнал сбоя очищен</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_chrome_status_checking">セッションの状態を確認中</string>
+    <string name="chat_chrome_status_stopped">セッションは停止中</string>
+    <string name="chat_chrome_network_offline">ネットワークに接続されていません</string>
+    <string name="chat_chrome_status_waiting">操作を待っています</string>
+    <string name="chat_chrome_status_working">処理中</string>
+    <string name="chat_chrome_server_unreachable">サーバーに接続できません</string>
+    <string name="chat_chrome_session_unreachable">この会話に接続できません</string>
+    <string name="chat_chrome_signin_refresh_failed">ログイン状態を更新できません</string>
+    <string name="chat_chrome_network_offline_hint">端末をネットワークに接続してください。</string>
+    <string name="chat_chrome_retrying_automatically">自動で再接続中</string>
+    <string name="chat_chrome_hide_details">接続の詳細を非表示</string>
+    <string name="chat_chrome_show_details">接続の詳細を表示</string>
+</resources>

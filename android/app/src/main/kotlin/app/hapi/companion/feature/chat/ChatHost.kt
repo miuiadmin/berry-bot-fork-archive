@@ -21,6 +21,7 @@ import androidx.compose.material3.*
 import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -179,12 +180,20 @@ internal fun ChatHost(
     ShareSeedConsumer(viewModel, toasts)
 
     fun pauseReading() {
+        Snapshot.withoutReadObservation {
+            val anchor = transcriptList.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= 1 }
+            val anchorKey = anchor?.key as? String
+            if (anchorKey != null) {
+                reading.savedAnchorKey = anchorKey
+                reading.savedAnchorOffsetPx = anchor.offset
+            }
+        }
         reading.followsTail = false
         viewModel.beginInspection()
         latestDictation?.cancel()
         latestKeyboard?.hide()
     }
-    val actions = remember(viewModel, navigation, reading) {
+    val actions = remember(viewModel, navigation, reading, transcriptList) {
         object : ChatInspectionActions {
             override fun openTool(id: String) {
                 pauseReading()
@@ -231,6 +240,7 @@ internal fun ChatHost(
             resolvePermission = viewModel::resolvePermission,
             retryFailedMessage = viewModel::retryFailedMessage,
             ensureFullMessage = viewModel::ensureFullMessageForBlock,
+            isBlockTextPendingFull = viewModel::blockTextPendingFull,
         )
     }
     val openFile: (String, Int?) -> Unit = { path, line -> pauseReading(); onOpenFile(path, line) }

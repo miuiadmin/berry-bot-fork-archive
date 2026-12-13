@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 sealed interface TerminalStatus {
     data object Idle : TerminalStatus
     data object Connecting : TerminalStatus
+    /** Transport dropped and the socket client is auto-reconnecting underneath. */
+    data class Reconnecting(val reason: String) : TerminalStatus
     data object Connected : TerminalStatus
     data class Error(val message: String) : TerminalStatus
 }
@@ -47,6 +49,15 @@ internal const val TERMINAL_READY_TIMEOUT_MS = 15_000L
  */
 internal const val TERMINAL_STARTUP_TIMEOUT_MESSAGE = "Terminal startup timed out."
 
+/** Sentinel used when a session-detail load exception carried no message. */
+internal const val TERMINAL_SESSION_LOAD_FAILED_SENTINEL = "__session_load_failed__"
+
+/** Coalescing window (~60 fps) after a leading-edge output publish. */
+internal const val TERMINAL_OUTPUT_BATCH_WINDOW_MS = 16L
+
+/** Max consecutive Output chunks drained in one loop turn before yielding. */
+private const val MAX_OUTPUT_DRAIN_BATCH = 64
+
 /** Session-side gating for the terminal route (web `useSession` + support check). */
 data class TerminalSessionUi(
     /** False while the detail has not loaded — the screen shows no banners yet. */
@@ -56,6 +67,10 @@ data class TerminalSessionUi(
     val supported: Boolean = true,
     /** `metadata.path ?? sessionId` — the top-bar subtitle. */
     val subtitle: String? = null,
+    /** Session display title (`metadata.name` / summary / promptTitle), if any. */
+    val title: String? = null,
+    /** Non-null when cold-loading session detail failed; offers Retry. */
+    val loadError: String? = null,
 )
 
 /** What [TerminalScreen] renders. */
@@ -127,7 +142,7 @@ interface TerminalFontPrefs {
  */
 class TerminalViewModel(
     val sessionId: String,
-    sessionStore: SessionDetailStore,
+    private val sessionStore: SessionDetailStore,
     gatewayFactory: (TerminalEventListener) -> TerminalGateway,
     private val fontPrefs: TerminalFontPrefs = TerminalFontPrefs.NOOP,
     private val scope: CoroutineScope,
@@ -146,7 +161,12 @@ class TerminalViewModel(
         data class GridMeasured(val cols: Int, val rows: Int) : VmEvent
         data class WriteRequested(val data: String) : VmEvent
         data object RetryRequested : VmEvent
+        data object RetrySessionLoadRequested : VmEvent
         data class FontStepRequested(val up: Boolean) : VmEvent
+        data class FontSetRequested(val sizeSp: Int) : VmEvent
+        data object FontResetRequested : VmEvent
+        data object ClearRequested : VmEvent
+        data object FlushOutputs : VmEvent
     }
 
     private val events = Channel<VmEvent>(Channel.UNLIMITED)
@@ -190,6 +210,14 @@ class TerminalViewModel(
      */
     private var readyTimeoutJob: Job? = null
 
+    /** Coalescing window timer for high-frequency output streams. */
+    private var outputFlushJob: Job? = null
+    private var inOutputCoalesceWindow = false
+    private var outputSnapshotDirty = false
+
+    /** Active session-detail fetch job, deduped across retries. */
+    private var sessionLoadJob: Job? = null
+
     private var lastCols: Int? = null
     private var lastRows: Int? = null
 
@@ -224,15 +252,7 @@ class TerminalViewModel(
         // The chat screen below this route usually cached the detail already;
         // fetch only when nothing is cached (terminal opened cold).
         if (sessionStore.currentDetail(sessionId) == null) {
-            scope.launch {
-                try {
-                    sessionStore.loadSessionDetail(sessionId)
-                } catch (expected: Exception) {
-                    if (expected is CancellationException) throw expected
-                    // Offline: the session banner keeps loaded=false; retry by
-                    // re-entering the screen. No terminal connects blindly.
-                }
-            }
+            loadSessionDetailAsync()
         }
     }
 
@@ -248,14 +268,34 @@ class TerminalViewModel(
         events.trySend(VmEvent.WriteRequested(data))
     }
 
-    /** Error/exit recovery: re-create the terminal with the same id (buffer replay). */
+    /** Error/exit/reconnecting recovery: re-create the terminal with the same id (buffer replay). */
     fun retry() {
         events.trySend(VmEvent.RetryRequested)
+    }
+
+    /** Retries loading session details after a cold-start failure. */
+    fun retrySessionLoad() {
+        events.trySend(VmEvent.RetrySessionLoadRequested)
     }
 
     /** Steps the font ladder one rung and persists the choice. */
     fun stepFont(up: Boolean) {
         events.trySend(VmEvent.FontStepRequested(up))
+    }
+
+    /** Sets a specific font size from [TerminalFontSizes] and persists the choice. */
+    fun setFontSize(sizeSp: Int) {
+        events.trySend(VmEvent.FontSetRequested(sizeSp))
+    }
+
+    /** Resets font size to [TerminalFontSizes.DEFAULT] and persists the choice. */
+    fun resetFont() {
+        events.trySend(VmEvent.FontResetRequested)
+    }
+
+    /** Clears local scrollback/screen and sends Ctrl+L if connected so the prompt redraws. */
+    fun clearScreen() {
+        events.trySend(VmEvent.ClearRequested)
     }
 
     /**
@@ -269,16 +309,39 @@ class TerminalViewModel(
 
     // --------------------------------------------------------------- session --
 
+    private fun loadSessionDetailAsync() {
+        if (sessionLoadJob?.isActive == true) return
+        state.update { it.copy(session = it.session.copy(loadError = null)) }
+        sessionLoadJob = scope.launch {
+            try {
+                sessionStore.loadSessionDetail(sessionId)
+            } catch (expected: Exception) {
+                if (expected is CancellationException) throw expected
+                val reason = expected.message?.takeIf { it.isNotBlank() } ?: TERMINAL_SESSION_LOAD_FAILED_SENTINEL
+                state.update { current ->
+                    if (current.session.loaded) current
+                    else current.copy(session = current.session.copy(loadError = reason))
+                }
+            }
+        }
+    }
+
     private fun onDetail(detail: Session?) {
-        val supported = detail?.metadata?.capabilities?.terminal ?: true
+        val metadata = detail?.metadata
+        val supported = metadata?.capabilities?.terminal ?: true
         val active = detail?.active ?: false
-        state.update {
-            it.copy(
+        val displayTitle = metadata?.name?.takeIf { it.isNotBlank() }
+            ?: metadata?.summary?.text?.takeIf { it.isNotBlank() }
+            ?: metadata?.promptTitle?.takeIf { it.isNotBlank() }
+        state.update { current ->
+            current.copy(
                 session = TerminalSessionUi(
                     loaded = detail != null,
                     active = active,
                     supported = supported,
-                    subtitle = detail?.metadata?.path ?: sessionId,
+                    subtitle = metadata?.path ?: sessionId,
+                    title = displayTitle,
+                    loadError = if (detail != null) null else current.session.loadError,
                 ),
             )
         }
@@ -298,15 +361,96 @@ class TerminalViewModel(
 
     private suspend fun handle(event: VmEvent) {
         when (event) {
-            is VmEvent.FromGateway -> handleGateway(event.event)
+            is VmEvent.FromGateway -> {
+                val gw = event.event
+                if (gw is TerminalGatewayEvent.Output) {
+                    handleOutputBatch(gw)
+                } else {
+                    handleGateway(gw)
+                }
+            }
             is VmEvent.GridMeasured -> handleGridMeasured(event.cols, event.rows)
             is VmEvent.WriteRequested ->
                 if (state.value.status == TerminalStatus.Connected) {
                     gateway.write(terminalId, event.data)
                 }
             VmEvent.RetryRequested -> handleRetry()
+            VmEvent.RetrySessionLoadRequested -> if (!state.value.session.loaded) loadSessionDetailAsync()
             is VmEvent.FontStepRequested -> handleFontStep(event.up)
+            is VmEvent.FontSetRequested -> handleFontSet(event.sizeSp)
+            VmEvent.FontResetRequested -> handleFontReset()
+            VmEvent.ClearRequested -> handleClear()
+            VmEvent.FlushOutputs -> handleFlushOutputs()
         }
+    }
+
+    /**
+     * Drains consecutive queued [TerminalGatewayEvent.Output] chunks in a single batch
+     * before publishing a snapshot, and coalesces rapid back-to-back bursts into a
+     * ~60 fps cadence after an immediate leading-edge frame.
+     */
+    private suspend fun handleOutputBatch(first: TerminalGatewayEvent.Output) {
+        var applied = applyOutputChunk(first)
+        var drained = 1
+        var trailing: VmEvent? = null
+        while (drained < MAX_OUTPUT_DRAIN_BATCH) {
+            val next = events.tryReceive().getOrNull() ?: break
+            if (next is VmEvent.FromGateway && next.event is TerminalGatewayEvent.Output) {
+                if (applyOutputChunk(next.event)) applied = true
+                drained++
+            } else {
+                trailing = next
+                break
+            }
+        }
+        if (applied) {
+            if (trailing != null || !inOutputCoalesceWindow) {
+                publishSnapshot()
+                armOutputCoalesceWindow()
+            } else {
+                outputSnapshotDirty = true
+            }
+        }
+        if (trailing != null) {
+            handle(trailing)
+        }
+    }
+
+    private fun applyOutputChunk(output: TerminalGatewayEvent.Output): Boolean {
+        if (output.terminalId != terminalId) return false
+        receivedOutput = true
+        emulator.write(output.data)
+        return true
+    }
+
+    private fun armOutputCoalesceWindow() {
+        if (inOutputCoalesceWindow && outputFlushJob?.isActive == true) return
+        inOutputCoalesceWindow = true
+        outputFlushJob?.cancel()
+        outputFlushJob = scope.launch {
+            delay(TERMINAL_OUTPUT_BATCH_WINDOW_MS)
+            events.trySend(VmEvent.FlushOutputs)
+        }
+    }
+
+    private fun handleFlushOutputs() {
+        if (outputSnapshotDirty) {
+            publishSnapshot()
+            outputFlushJob = scope.launch {
+                delay(TERMINAL_OUTPUT_BATCH_WINDOW_MS)
+                events.trySend(VmEvent.FlushOutputs)
+            }
+        } else {
+            inOutputCoalesceWindow = false
+            outputFlushJob = null
+        }
+    }
+
+    private fun cancelOutputFlush() {
+        outputFlushJob?.cancel()
+        outputFlushJob = null
+        inOutputCoalesceWindow = false
+        outputSnapshotDirty = false
     }
 
     private fun handleGateway(event: TerminalGatewayEvent) {
@@ -334,10 +478,7 @@ class TerminalViewModel(
                 state.update { it.copy(status = TerminalStatus.Connected, exitInfo = null) }
             }
             is TerminalGatewayEvent.Output -> {
-                if (event.terminalId != terminalId) return
-                receivedOutput = true
-                emulator.write(event.data)
-                publishSnapshot()
+                if (applyOutputChunk(event)) publishSnapshot()
             }
             is TerminalGatewayEvent.Exit -> {
                 if (event.terminalId != terminalId) return
@@ -368,11 +509,14 @@ class TerminalViewModel(
             is TerminalGatewayEvent.Disconnected -> {
                 cancelReadyTimeout()
                 // closingByUser disconnects map to idle (web: 'io client disconnect').
-                if (closingByUser) {
-                    state.update { it.copy(status = TerminalStatus.Idle) }
-                } else {
-                    state.update { it.copy(status = TerminalStatus.Error("Disconnected: ${event.reason}")) }
+                // Auth-budget exhaustion (`connect_error: ...`) stops auto-reconnect -> Error;
+                // transient transport drops auto-reconnect underneath -> Reconnecting.
+                val nextStatus = when {
+                    closingByUser -> TerminalStatus.Idle
+                    event.reason.startsWith("connect_error:") -> TerminalStatus.Error("Disconnected: ${event.reason}")
+                    else -> TerminalStatus.Reconnecting(event.reason)
                 }
+                state.update { it.copy(status = nextStatus) }
             }
         }
     }
@@ -396,7 +540,11 @@ class TerminalViewModel(
 
     private fun handleRetry() {
         val session = state.value.session
-        if (!session.loaded || !session.active || !session.supported || lastCols == null) return
+        if (!session.loaded) {
+            loadSessionDetailAsync()
+            return
+        }
+        if (!session.active || !session.supported || lastCols == null) return
         // Web clears its exit timer whenever the socket is connecting/connected,
         // and its ready timer on the re-create below.
         cancelExitReturn()
@@ -427,6 +575,25 @@ class TerminalViewModel(
         state.update { it.copy(fontSizeSp = size) }
     }
 
+    private suspend fun handleFontSet(sizeSp: Int) {
+        if (sizeSp !in TerminalFontSizes.values || sizeSp == state.value.fontSizeSp) return
+        fontPrefs.save(sizeSp)
+        state.update { it.copy(fontSizeSp = sizeSp) }
+    }
+
+    private suspend fun handleFontReset() {
+        fontPrefs.reset()
+        state.update { it.copy(fontSizeSp = TerminalFontSizes.DEFAULT) }
+    }
+
+    private fun handleClear() {
+        emulator.clearForUser()
+        publishSnapshot()
+        if (state.value.status == TerminalStatus.Connected) {
+            gateway.write(terminalId, "\u000c")
+        }
+    }
+
     // -------------------------------------------------------------- helpers --
 
     private fun beginConnect() {
@@ -443,6 +610,7 @@ class TerminalViewModel(
         closingByUser = false
         cancelExitReturn()
         cancelReadyTimeout()
+        cancelOutputFlush()
         state.update { it.copy(status = TerminalStatus.Idle) }
     }
 
@@ -486,6 +654,7 @@ class TerminalViewModel(
     }
 
     private fun publishSnapshot() {
+        outputSnapshotDirty = false
         state.update { it.copy(snapshot = emulator.snapshot()) }
     }
 

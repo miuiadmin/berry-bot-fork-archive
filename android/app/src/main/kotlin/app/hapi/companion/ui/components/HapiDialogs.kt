@@ -1,5 +1,6 @@
 package app.hapi.companion.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -98,47 +101,69 @@ fun HapiAlertDialog(
      * dialog, the confirmations) come to 384 wide on a 412 phone, 14px from each edge, and that is how every
      * dialog of the app was drawn until 2026-12-05. The history-import dialogs have no such cap: 12px.
      */
-    edgeInset: Dp = 14.dp,
+    edgeInset: Dp = 20.dp,
 ) {
     val tokens = MaterialTheme.hapiTokens
     val hint = MaterialTheme.hapi.hint
-    val titleLineHeight = MaterialTheme.typography.bodyLarge.lineHeight
-    // `text-base font-semibold leading-none tracking-tight`, centered — or at the start (see [headerAlignStart]), where
-    // the line is the web's own 16px one: that header (`LocalSessionImportDialog`) has no minimum under its title.
-    val titleStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.4).sp,
+    // Pillowy modern dialog geometry (28dp corners, diffuse shadow, generous 20dp breathing room, no dimmed backdrop).
+    val dialogCorner = 28.dp
+    val dialogShape = RoundedCornerShape(dialogCorner)
+    val titleStyle = MaterialTheme.typography.titleMedium.copy(
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.2).sp,
         textAlign = if (headerAlignStart) TextAlign.Start else TextAlign.Center,
-        lineHeight = if (headerAlignStart) 16.sp else titleLineHeight,
     )
     val bodyStyle = MaterialTheme.typography.bodyMedium
-    // `mt-4` under a whole header, `mt-3` under a title and a description, nothing above a body that has neither.
     val bodyTop = when {
         header != null -> 16.dp
-        title != null || text != null -> 12.dp
+        title != null || text != null -> 14.dp
         else -> 0.dp
     }
-    Dialog(onDismissRequest = onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val innerPadding = if (title == null && text == null && header == null && footer == null && confirmButton == null && dismissButton == null) {
+        12.dp
+    } else {
+        20.dp
+    }
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
         DisableDialogWindowAnimation()
         WebDialogScrim()
-        val scale = rememberIosPopupScale(initialScale = 0.92f)
+        val motion = rememberIosPopupMotion(initialScale = 0.94f, initialOffsetY = 12.dp)
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = edgeInset)
+                .padding(horizontal = edgeInset, vertical = 24.dp)
                 .widthIn(max = 512.dp)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = motion.scale
+                    scaleY = motion.scale
+                    translationY = motion.translationYPx
+                    alpha = motion.alpha
                 }
+                .shadow(
+                    elevation = 24.dp,
+                    shape = dialogShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.08f),
+                    spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.16f),
+                )
                 .testTag("hapi-dialog"),
-            shape = RoundedCornerShape(12.dp),
+            shape = dialogShape,
             color = tokens.dialogBg,
             contentColor = tokens.fg,
-            shadowElevation = 24.dp,
+            border = BorderStroke(0.5.dp, subtleRim),
+            shadowElevation = 0.dp,
         ) {
             Box {
-                Column(Modifier.padding(16.dp)) {
+                Column(Modifier.padding(innerPadding)) {
                     if (icon != null) {
                         Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 16.dp), contentAlignment = Alignment.Center) {
                             CompositionLocalProvider(LocalContentColor provides tokens.fg) { icon() }
@@ -148,25 +173,21 @@ fun HapiAlertDialog(
                         Box(Modifier.fillMaxWidth()) { header() }
                     }
                     if (title != null) {
-                        // `min-h-6 px-10 text-center`: the title keeps clear of the close button.
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .then(if (headerAlignStart) Modifier else Modifier.heightIn(min = 24.dp))
-                                .then(if (headerAlignStart) Modifier.padding(end = 48.dp) else Modifier.padding(horizontal = 40.dp)),
+                                .then(if (headerAlignStart) Modifier.padding(end = 44.dp) else Modifier.padding(horizontal = 36.dp)),
                             contentAlignment = if (headerAlignStart) Alignment.TopStart else Alignment.TopCenter,
                         ) {
                             CompositionLocalProvider(LocalTextStyle provides titleStyle, LocalContentColor provides tokens.fg) { title() }
                         }
                     }
-                    // `space-y-1.5` between a header's title and its description.
                     if (text != null) {
-                        // A header at the left keeps the 48px before the close button clear under its description too
-                        // (the web's `DialogHeader` has `pr-12`): 308 wide, in a 388 dialog.
                         Box(
                             Modifier
-                                .padding(top = if (title != null) 6.dp else 0.dp)
-                                .then(if (headerAlignStart) Modifier.padding(end = 48.dp) else Modifier),
+                                .padding(top = if (title != null) 8.dp else 0.dp)
+                                .then(if (headerAlignStart) Modifier.padding(end = 44.dp) else Modifier),
                         ) {
                             CompositionLocalProvider(LocalTextStyle provides bodyStyle, LocalContentColor provides hint) { text() }
                         }
@@ -183,10 +204,9 @@ fun HapiAlertDialog(
                             }
                         }
                     }
-                    // The footer: `mt-4 flex gap-2 justify-end`.
                     if (footer != null || confirmButton != null || dismissButton != null) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -202,7 +222,7 @@ fun HapiAlertDialog(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(12.dp)
+                            .padding(14.dp)
                             .size(32.dp)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClick = onDismissRequest)
@@ -210,7 +230,12 @@ fun HapiAlertDialog(
                             .testTag("hapi-dialog-close"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(imageVector = HapiIcons.X, contentDescription = null, tint = hint, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = HapiIcons.X,
+                            contentDescription = null,
+                            tint = tokens.fg.copy(alpha = 0.72f),
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
@@ -232,7 +257,7 @@ fun HapiDialogError(text: String, modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .testTag("hapi-dialog-error")
-            .background(if (dark) HapiPalette.red900.copy(alpha = 0.2f) else HapiPalette.red50, RoundedCornerShape(6.dp))
+            .background(if (dark) HapiPalette.red900.copy(alpha = 0.2f) else HapiPalette.red50, RoundedCornerShape(14.dp))
             .padding(12.dp),
     ) {
         Text(

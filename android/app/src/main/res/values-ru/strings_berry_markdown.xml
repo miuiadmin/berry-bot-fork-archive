@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Пакет Berry Markdown: заголовки блоков GFM, состояния чекбоксов, подписи копирования
+  и раскрытия кода, подсказка повтора для изображений и восстановления формул.
+  Отдельный файл с идентичным набором ключей во всех четырёх локалях, без правок strings.xml.
+-->
+<resources>
+    <!-- Заголовки GFM-подсказок -->
+    <string name="berry_md_callout_note">Примечание</string>
+    <string name="berry_md_callout_tip">Совет</string>
+    <string name="berry_md_callout_important">Важно</string>
+    <string name="berry_md_callout_warning">Предупреждение</string>
+    <string name="berry_md_callout_caution">Осторожно</string>
+    <!-- Состояния чекбоксов списка задач GFM -->
+    <string name="berry_md_task_done">Выполнено</string>
+    <string name="berry_md_task_todo">Не выполнено</string>
+    <!-- Подтверждение копирования и раскрытия блока кода -->
+    <string name="berry_md_code_copied">Скопировано</string>
+    <string name="berry_md_code_expand">Показать всё (%1$d стр.)</string>
+    <string name="berry_md_code_collapse">Свернуть</string>
+    <!-- Подсказка повтора при ошибке загрузки изображения -->
+    <string name="berry_md_image_retry">Нажмите для повтора</string>
+    <!-- Подсказка перезагрузки формулы после завершения процесса WebView -->
+    <string name="berry_md_math_reload">Нажмите, чтобы обновить формулу</string>
+</resources>

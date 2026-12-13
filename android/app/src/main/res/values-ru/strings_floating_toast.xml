@@ -1,0 +1,4 @@
+<resources>
+    <string name="floating_toast_open_chat">Открыть чат</string>
+    <string name="floating_toast_dismiss">Закрыть уведомление</string>
+</resources>

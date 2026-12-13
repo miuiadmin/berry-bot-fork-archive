@@ -171,7 +171,7 @@ class InlineMathP6zTest {
         val at = text.text.indexOf("x^2")
         assertTrue(
             text.spanStyles.any {
-                it.item.fontFamily == FontFamily.Monospace && it.start <= at && it.end >= at + 3
+                it.item.fontFamily == app.hapi.companion.ui.theme.HapiTypography.monoFamily && it.start <= at && it.end >= at + 3
             },
             "the fallback keeps the monospace TeX span",
         )

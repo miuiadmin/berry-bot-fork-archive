@@ -1,7 +1,11 @@
 package app.hapi.companion.feature.chat
 
+import app.hapi.data.api.asMessageReadFailure
+import app.hapi.protocol.window.MessageReadFailure
+
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.attachments.AttachmentPolicy
 import app.hapi.companion.feature.chat.attachments.ComposerAttachmentFailure
@@ -14,8 +18,6 @@ import app.hapi.companion.feature.chat.composer.appendSharedText
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
-import app.hapi.companion.feature.chat.blocks.SubagentPeekProjection
-import app.hapi.companion.feature.chat.blocks.planProposalMarkdown
 import app.hapi.companion.feature.chat.composer.AttachmentDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.RecentSkills
@@ -124,7 +126,6 @@ import app.hapi.protocol.chat.TeamRosterModel
 import app.hapi.protocol.chat.NormalizedAgentContent
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolCallBlock
-import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.ThreadGoal
 import app.hapi.protocol.wire.SessionRestartOutcomes
@@ -134,8 +135,6 @@ import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.aggregateResponseGroups
 import app.hapi.protocol.chat.buildConversationOutline
 import app.hapi.protocol.chat.buildForkPreviewView
-import app.hapi.protocol.chat.buildVisibleChatBlocks
-import app.hapi.protocol.chat.filterConciseChatBlocks
 import app.hapi.protocol.chat.findLatestCompletedBoundaryKey
 import app.hapi.protocol.chat.deriveDshHistoryPoints
 import app.hapi.protocol.chat.resolveAssistantForkAnchors
@@ -143,7 +142,6 @@ import app.hapi.protocol.chat.buildSessionStatusData
 import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.isAsyncRequestUserInput
 import app.hapi.protocol.chat.normalizeDecryptedMessage
-import app.hapi.protocol.chat.reduceChatBlocks
 import app.hapi.protocol.chat.toTeamRosterModel
 import app.hapi.protocol.voice.VoiceContextFormatters
 import app.hapi.protocol.voice.VoiceContextPermissionRequest
@@ -231,6 +229,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -305,6 +304,7 @@ data class ChatPageLoadError(
     val targetMessageId: String? = null,
     /** The locate attempt a `context` failure belongs to ([ChatViewModel.retryLocateTarget]'s guard). */
     val locateVersion: Int? = null,
+    val cause: MessageReadFailure? = null,
 ) {
     enum class Kind { OLDER, NEWER, CONTEXT }
 }
@@ -329,7 +329,7 @@ internal sealed interface LocateTarget {
     ) : LocateTarget
     data class Missing(override val version: Int, val messageUnavailable: Boolean) : LocateTarget
     /** Retry budget exhausted; the route has been consumed, but the user can try again. */
-    data class Failed(override val version: Int, val target: ChatOpenTarget) : LocateTarget
+    data class Failed(override val version: Int, val target: ChatOpenTarget, val cause: MessageReadFailure? = null) : LocateTarget
 
     sealed interface Destination {
         data class Message(
@@ -354,30 +354,6 @@ internal sealed interface LocateTarget {
  */
 internal data class SearchMatchTarget(val query: String, val firstOffset: Int = -1) {
     val active: Boolean get() = query.isNotBlank()
-}
-
-/** Case-insensitive occurrences of [query] in [text], in source order — minus any inside [excluded] runs. */
-internal fun searchMatchRanges(text: String, query: String, excluded: List<IntRange> = emptyList()): List<IntRange> {
-    val needle = query.trim()
-    if (needle.isEmpty() || text.isEmpty()) return emptyList()
-    val ranges = mutableListOf<IntRange>()
-    var from = 0
-    while (from <= text.length - needle.length) {
-        val at = text.indexOf(needle, from, ignoreCase = true)
-        if (at < 0) break
-        val range = at until at + needle.length
-        // A run rendered as code (a fence or an inline span) cannot carry the
-        // highlight: its glyphs are drawn by the code renderer, not this text.
-        if (excluded.none { it.first < range.last + 1 && range.first < it.last + 1 }) ranges += range
-        from = at + 1
-    }
-    return ranges
-}
-
-/** Where [query] first matches [text] (`-1` when it does not, or the text is not there). */
-internal fun firstSearchMatchOffset(text: String?, query: String?): Int {
-    if (text == null || query.isNullOrBlank()) return -1
-    return searchMatchRanges(text, query).firstOrNull()?.first ?: -1
 }
 
 /** The words a search jump can highlight in a block; null when the block shows no text of its own. */
@@ -674,6 +650,7 @@ data class ChatUiState(
     val tailLoadFailed: Boolean = false,
     /** Tail sync warning — the connection/staleness banner. */
     val warning: String?,
+    val messageReadFailure: MessageReadFailure? = null,
     /**
      * A history page failed and the reader can re-ask for that page alone
      * (web `pageLoadError`): `older` is a backward page, `newer` a forward
@@ -1659,11 +1636,21 @@ class ChatViewModel(
     private val mentionPrefs: MentionPrefs? = null,
     initialTarget: ChatOpenTarget? = null,
 ) {
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        runCatching { android.util.Log.w("ChatViewModel", "Uncaught coroutine failure", throwable) }
+        CrashLogStore.recordNonFatal("ChatViewModel", throwable)
+    }
+
     // The holder's scope is a Default worker scope, NOT the coordinator's
     // executor. Share its lifetime, but serialize all history/lifecycle state
     // with Compose callbacks. Use queued Main (not Main.immediate), so a
     // synchronous completion cannot clear a job before its handle is assigned.
-    private val uiScope = CoroutineScope(scope.coroutineContext + uiDispatcher)
+    private val uiScope = CoroutineScope(
+        (scope.coroutineContext + uiDispatcher).let { ctx ->
+            if (ctx[CoroutineExceptionHandler] == null) ctx + scopeExceptionHandler else ctx
+        },
+    )
 
     /** The goal-mode banner (web `useGoalModeTransitionBanner`): what is up, and for how long. */
     private val goalBannerState = GoalBannerState(uiScope)
@@ -1752,7 +1739,7 @@ class ChatViewModel(
     private val subscriptionKey = SseSubscriptionKey.Session(sessionId)
 
     private val windowStore = MutableStateFlow<MessageWindowStore?>(null)
-    private val detailLoadFailed = MutableStateFlow(false)
+    private val detailReadFailure = MutableStateFlow<MessageReadFailure?>(null)
 
     private val mutableLocateTarget = MutableStateFlow<LocateTarget?>(
         initialTarget?.normalized()?.let { LocateTarget.Pending(it, version = 1) },
@@ -1872,16 +1859,33 @@ class ChatViewModel(
     private var readerFollowsTail = true
     private var transcriptVisible = true
     internal val inspection = ChatInspectionState()
-    private val transcriptProjection = TranscriptProjection()
-
-    /** The subagent cards' own children, put back on the rows the projection reduced (see [SubagentPeekProjection]). */
-    private val subagentPeeks = SubagentPeekProjection()
     val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, false)
+
+    // The tiny title light can react before the already-debounced notices earn a card.
+    val connectionRecovering: StateFlow<Boolean> = combine(
+        sseEngine.connectionState(subscriptionKey),
+        sseEngine.connectionState(SseSubscriptionKey.Global),
+    ) { session, global ->
+        fun ConnectionState.isRecovering() = outageStartedAtUptimeMs != null && phase != ConnectionState.Phase.Suspended
+        session.isRecovering() || global.isRecovering()
+    }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Session-pipe outage attribution (disconnect reason + optional HTTP code, OPT-27). */
     val sessionOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(subscriptionKey)
         .stateIn(scope, SharingStarted.Eagerly, null)
+    // Home's combined banner prioritizes resync. Chat shows no resync banner,
+    // so read the Hub's outage independently instead of briefly mislabeling it.
+    val hubOutageNotice: StateFlow<OutageNotice?> = sseEngine.connectionOutageNotice(SseSubscriptionKey.Global)
+        .stateIn(scope, SharingStarted.Eagerly, null)
+    private val mutableManualHistoryRetry = MutableStateFlow(false)
+    internal val manualHistoryRetry = mutableManualHistoryRetry.asStateFlow()
+    private val mutablePendingPanelRequest = MutableStateFlow(0)
+    /** A notification asked for this conversation's waiting list; the screen consumes its bump. */
+    internal val pendingPanelRequest = mutablePendingPanelRequest.asStateFlow()
+    internal fun openPendingPanelFromNotification() {
+        mutablePendingPanelRequest.value += 1
+    }
 
     // ------------------------------------------- Cursor chat-store gate (C) --
 
@@ -2196,7 +2200,7 @@ class ChatViewModel(
      * read when it does (web: the page's mutation outlives the page, and
      * `keepalive`).
      */
-    private val wireScope = CoroutineScope(SupervisorJob() + wireDispatcher)
+    private val wireScope = CoroutineScope(SupervisorJob() + wireDispatcher + scopeExceptionHandler)
 
     /** The one that posts what the conversation has waiting, while there is any. */
     private var pipeline: Job? = null
@@ -2639,30 +2643,26 @@ class ChatViewModel(
         }
     }
 
+    // Read on demand by the row renderer in the thread and inspectors; never part of publication.
+    internal val markdownCache = MarkdownRenderCache()
+
     // Pipeline memo state — touched only inside the single uiState map stage.
-    private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
+    private val windowNormalization = ChatWindowNormalization()
+    private val timelineMemo = ChatTimelineMemo()
     @Volatile
     private var truncatedMessageIdsByBlockKey: Map<String, Set<String>> = emptyMap()
-    private var previousGroups: List<ToolGroupBlock> = emptyList()
-
-    /** The grouping mode [previousGroups] was built under (web `visibleGroupsModeRef`). */
-    private var previousGroupingMode: String = "grouped"
-    internal val markdownCache = MarkdownRenderCache()
-    private var previousMarkdownSources = emptySet<String>()
     // Web `useGoalModeTransitionBanner`: the goal seen by the look before, whether there was a look, and the goal
     // events the last look found in the window.
     private var previousGoal: ThreadGoal? = null
     private var goalSeen = false
     private val knownGoalEvents = HashSet<String>()
 
-    private class NormalizeCacheEntry(val source: WindowMessage, val normalized: NormalizedMessage?)
-
     private data class PipelineInputs(
         val window: MessageWindowState,
         val detail: Session?,
         val summary: SessionSummary?,
         val machines: List<Machine>,
-        val detailLoadFailed: Boolean,
+        val detailReadFailure: MessageReadFailure?,
         /** DSH historical fork entry suppressed by a hub 404 this session visit. */
         val dshHistoricalForkSuppressed: Boolean,
         val permissionOverrides: Map<String, PermissionRowOverride>,
@@ -2710,7 +2710,7 @@ class ChatViewModel(
                 sessionStore.sessionDetail(sessionId),
                 summaryFlow(),
                 machineStore.machines,
-                detailLoadFailed,
+                detailReadFailure,
                 dshHistoricalForkSuppressed,
                 permissionOverrides,
                 cursorChatStoreProbe,
@@ -2827,8 +2827,14 @@ class ChatViewModel(
     private val mutableShowSessionSummaryInChat = MutableStateFlow(false)
     val showSessionSummaryInChat: StateFlow<Boolean> = mutableShowSessionSummaryInChat.asStateFlow()
 
-    private val openTraceTracker = SessionOpenTraceTracker(nowMs = now)
+    private val openTraceOrigin = kotlin.time.TimeSource.Monotonic.markNow()
+    private fun openTraceNow() = openTraceOrigin.elapsedNow().inWholeMilliseconds
+    private val openTraceTracker = SessionOpenTraceTracker(nowMs = ::openTraceNow)
     val openTrace: StateFlow<SessionOpenTrace?> = openTraceTracker.trace
+
+    internal fun noteFirstContentDraw() {
+        if (started) openTraceTracker.markFirstContentDraw()
+    }
 
     /**
      * The line a stop leaves over the composer (P6s, web `AbortRestoreConsumer`
@@ -3880,7 +3886,7 @@ class ChatViewModel(
         /** The row's block, with the jump's search word and its first hit when it carried one. */
         data class Found(val blockId: String, val search: SearchMatchTarget? = null) : MessageLocationResult
         data object Missing : MessageLocationResult
-        data object RetryExhausted : MessageLocationResult
+        data class RetryExhausted(val cause: MessageReadFailure?) : MessageLocationResult
     }
 
     private fun resolvePendingLocation(store: MessageWindowStore) {
@@ -3952,7 +3958,8 @@ class ChatViewModel(
                     if (liveRequestId != null) awaitRequestConsumption(version, liveRequestId)
                 }
                 MessageLocationResult.Missing -> finishMissingLocation(version, messageUnavailable = true)
-                MessageLocationResult.RetryExhausted -> finishLocationWithoutAnchor(LocateTarget.Failed(version, pending.target))
+                is MessageLocationResult.RetryExhausted ->
+                    finishLocationWithoutAnchor(LocateTarget.Failed(version, pending.target, result.cause))
             }
         }
     }
@@ -3962,6 +3969,7 @@ class ChatViewModel(
         resolving: LocateTarget.Resolving,
         messageId: String,
     ): MessageLocationResult {
+        var failure: MessageReadFailure? = null
         for (attempt in 0..CONTEXT_RETRY_DELAYS_MS.size) {
             if (locateTarget.value != resolving || !locationRequestIsLive(resolving.pendingRequestId)) {
                 return MessageLocationResult.Missing
@@ -3981,13 +3989,14 @@ class ChatViewModel(
                     }
                 }
                 MessageContextLoadResult.Unavailable -> return MessageLocationResult.Missing
-                MessageContextLoadResult.Busy, MessageContextLoadResult.Stale, is MessageContextLoadResult.Failed -> Unit
+                is MessageContextLoadResult.Failed -> failure = outcome.error.asMessageReadFailure()
+                MessageContextLoadResult.Busy, MessageContextLoadResult.Stale -> Unit
             }
             if (!locationRequestIsLive(resolving.pendingRequestId)) return MessageLocationResult.Missing
             val backoff = CONTEXT_RETRY_DELAYS_MS.getOrNull(attempt) ?: break
             delay(backoff)
         }
-        return MessageLocationResult.RetryExhausted
+        return MessageLocationResult.RetryExhausted(failure)
     }
 
     private fun locationRequestIsLive(requestId: String?): Boolean =
@@ -4157,11 +4166,13 @@ class ChatViewModel(
     @MainThread
     fun start() {
         if (started) return
+        val openStartedAt = openTraceNow()
         val preservingHistory = everStarted && (!readerFollowsTail || windowStore.value?.state?.value?.requiresLatestReset == true)
         val routeTarget = (locateTarget.value as? LocateTarget.Pending)?.target
         val skipInitialTailSync = !everStarted && routeTarget?.messageId != null
         deferredInitialTailSync = deferredInitialTailSync || skipInitialTailSync
         started = true
+        openTraceTracker.beginOpen(sessionId, fromCache = false, initialRows = 0, startedAtMs = openStartedAt)
         everStarted = true
         frontReleased = false
         // Asked for again below; a word left from an earlier open does not decide this one.
@@ -4187,11 +4198,7 @@ class ChatViewModel(
                 }
             }
             val initialSnapshot = store.state.value
-            openTraceTracker.beginOpen(
-                sessionId = sessionId,
-                fromCache = initialSnapshot.messages.isNotEmpty(),
-                initialRows = initialSnapshot.messages.size,
-            )
+            openTraceTracker.markWindowOpened(initialSnapshot.messages.size)
             windowStore.value = store
             // Sends stopped on the wire are settled by what turns up in this window; the copies kept
             // for their edits come back, as the failed rows they became.
@@ -4222,8 +4229,8 @@ class ChatViewModel(
             }
             coldRetryObserver?.cancel()
             coldRetryObserver = uiScope.launch {
-                combine(store.state, detailLoadFailed, mutableSessionNotFound) { window, detailFailed, notFound ->
-                    Triple(window, detailFailed, notFound)
+                combine(store.state, detailReadFailure, mutableSessionNotFound) { window, detailFailure, notFound ->
+                    Triple(window, detailFailure != null, notFound)
                 }
                     .collect { (window, detailFailed, notFound) ->
                         updateColdOpenAutoRetry(store, window, detailFailed, notFound)
@@ -4268,7 +4275,7 @@ class ChatViewModel(
             val tailSyncJob = launch(workerContext) {
                 // reconcileQueuedState would eagerly sync the tail as well.
                 if (preservingHistory || skipInitialTailSync) return@launch
-                val syncStart = now()
+                val syncStart = openTraceNow()
                 val hadMessages = initialSnapshot.messages.isNotEmpty()
                 val syncResult = runCatching { store.syncTail() }
                 openTraceTracker.recordLeg(
@@ -4300,7 +4307,7 @@ class ChatViewModel(
                 }
             }
             val detailJob = launch(workerContext) {
-                val detailStart = now()
+                val detailStart = openTraceNow()
                 val detailResult = runCatching { loadDetail() }
                 openTraceTracker.recordLeg(
                     kind = OpenTraceLegKind.DETAIL,
@@ -4529,8 +4536,23 @@ class ChatViewModel(
         }
     }
 
+    internal fun retryConnection(kind: ChatConnectionKind, failedPage: ChatPageLoadError? = null) {
+        if (mutableManualHistoryRetry.value) return
+        if (kind == ChatConnectionKind.SERVER || kind == ChatConnectionKind.AUTH) {
+            sseEngine.requestReconnect(SseSubscriptionKey.Global)
+        }
+        if (failedPage == null) {
+            retry()
+        } else {
+            // One card, but its action still reissues the actual page that failed.
+            retryPageLoad(failedPage)
+            sseEngine.requestReconnect(subscriptionKey)
+        }
+    }
+
     /** Initial-load error state → try again immediately and reset automatic backoff (OPT-27). */
     fun retry() {
+        if (!mutableManualHistoryRetry.compareAndSet(expect = false, update = true)) return
         coldRetryJob?.cancel()
         coldRetryJob = null
         coldRetryAttempt = 0
@@ -4538,8 +4560,12 @@ class ChatViewModel(
         clearTailSyncRetry()
         sseEngine.requestReconnect(subscriptionKey)
         scope.launch {
-            loadDetail()
-            windowStore.value?.let { store -> runCatching { store.syncTail(ensureAfterCurrent = true) } }
+            try {
+                loadDetail()
+                windowStore.value?.syncTail(ensureAfterCurrent = true)
+            } finally {
+                mutableManualHistoryRetry.value = false
+            }
         }
     }
 
@@ -4561,7 +4587,7 @@ class ChatViewModel(
             return
         }
         val syncSettled = window.syncGeneration > 0 && !window.isSyncingTail
-        val isColdFailed = window.messages.isEmpty() && syncSettled && (window.warning != null || detailFailed)
+        val isColdFailed = window.messages.isEmpty() && window.epoch == null && syncSettled && (window.warning != null || detailFailed)
         if (!isColdFailed) {
             if (!window.isSyncingTail) {
                 // Settled without cold-open failure (or rows arrived): clear backoff.
@@ -4589,7 +4615,7 @@ class ChatViewModel(
             }
             // If the retry settled back into cold-open failure, arm the next step.
             val current = store.state.value
-            updateColdOpenAutoRetry(store, current, detailLoadFailed.value)
+            updateColdOpenAutoRetry(store, current, detailReadFailure.value != null)
         }
     }
 
@@ -4811,7 +4837,7 @@ class ChatViewModel(
             }
             newerJob = null
             when (outcome) {
-                is NewerLoadOutcome.Failed -> notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.NEWER))
+                is NewerLoadOutcome.Failed -> notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.NEWER, cause = outcome.error.asMessageReadFailure()))
                 is NewerLoadOutcome.Loaded, is NewerLoadOutcome.CaughtUp -> clearPageLoadError(ChatPageLoadError.Kind.NEWER)
                 is NewerLoadOutcome.Stopped -> Unit
             }
@@ -4904,7 +4930,7 @@ class ChatViewModel(
             // re-issues it; a page that lands retires the notice.
             when {
                 mutableHistoryPaging.value.phase == ChatHistoryPagingState.Phase.Failed ->
-                    notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.OLDER))
+                    notePageLoadError(ChatPageLoadError(ChatPageLoadError.Kind.OLDER, cause = (outcome as? OlderLoadOutcome.Failed)?.error?.asMessageReadFailure()))
                 outcome is OlderLoadOutcome.Applied -> clearPageLoadError(ChatPageLoadError.Kind.OLDER)
             }
             // Tail sync may have completed while olderJob blocked observer
@@ -5027,16 +5053,16 @@ class ChatViewModel(
     private suspend fun loadDetail() {
         try {
             recheckSessionDetail()
-            detailLoadFailed.value = false
+            detailReadFailure.value = null
             mutableSessionNotFound.value = false
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             if (error is ApiError && error.status == 404) {
-                detailLoadFailed.value = false
+                detailReadFailure.value = null
                 mutableSessionNotFound.value = true
             } else {
-                detailLoadFailed.value = true
+                detailReadFailure.value = error.asMessageReadFailure()
             }
         }
     }
@@ -10102,7 +10128,7 @@ class ChatViewModel(
             detail = values[1] as Session?,
             summary = values[2] as SessionSummary?,
             machines = values[3] as List<Machine>,
-            detailLoadFailed = values[4] as Boolean,
+            detailReadFailure = values[4] as MessageReadFailure?,
             dshHistoricalForkSuppressed = values[5] as Boolean,
             permissionOverrides = values[6] as Map<String, PermissionRowOverride>,
             cursorChatOnDisk = (values[7] as? CursorChatStoreProbe.Loaded)?.onDisk,
@@ -10174,65 +10200,9 @@ class ChatViewModel(
     private fun buildUiState(inputs: PipelineInputs): ChatUiState {
         val window = inputs.window
 
-        // Queued-not-yet-invoked rows belong to the composer bar, not the
-        // thread — shared predicate with the window store, like the web.
-        val visibleMessages = window.messages.filter { !it.isQueuedForInvocation }
-
-        val normalized = ArrayList<NormalizedMessage>(visibleMessages.size)
-        val seen = HashSet<String>(visibleMessages.size * 2)
-        val truncatedIndex = HashMap<String, MutableSet<String>>()
-        fun indexTruncated(message: WindowMessage, item: NormalizedMessage?) {
-            if (message.wire.truncatedContent == null) return
-            truncatedIndex.getOrPut(message.id) { LinkedHashSet() }.add(message.id)
-            val agent = item as? NormalizedMessage.Agent ?: return
-            agent.content.forEachIndexed { idx, part ->
-                val indexedKey = "${message.id}:$idx"
-                truncatedIndex.getOrPut(indexedKey) { LinkedHashSet() }.add(message.id)
-                when (part) {
-                    is NormalizedAgentContent.ToolUse ->
-                        truncatedIndex.getOrPut(part.id) { LinkedHashSet() }.add(message.id)
-                    is NormalizedAgentContent.ToolResult ->
-                        truncatedIndex.getOrPut(part.toolUseId) { LinkedHashSet() }.add(message.id)
-                    is NormalizedAgentContent.Reasoning ->
-                        part.streamId?.takeIf { it.isNotBlank() }?.let { sid ->
-                            truncatedIndex.getOrPut(sid) { LinkedHashSet() }.add(message.id)
-                        }
-                    is NormalizedAgentContent.Text ->
-                        part.streamId?.takeIf { it.isNotBlank() }?.let { sid ->
-                            truncatedIndex.getOrPut(sid) { LinkedHashSet() }.add(message.id)
-                        }
-                    else -> Unit
-                }
-            }
-        }
-        for (message in visibleMessages) {
-            if (!seen.add(message.id)) continue
-            val cached = normalizeCache[message.id]
-            if (cached != null && cached.source === message) {
-                indexTruncated(message, cached.normalized)
-                cached.normalized?.let(normalized::add)
-                continue
-            }
-            // Re-attach the window row's client-side status after normalizing
-            // the bare wire (web parity: `normalize.ts` copies `message.status`
-            // and the live-only `steered` marker onto the normalized user row).
-            // Without this, failed sends never render as failed and tap-to-retry
-            // can't trigger. Memo-safe: status and steered changes always
-            // allocate a new row instance (B-M2c contract).
-            val bare = normalizeDecryptedMessage(message.wire)
-            val rowStatus = message.status
-            val rowSteered = message.steered
-            val next = if (bare is NormalizedMessage.User && (rowStatus != null || rowSteered)) {
-                bare.copy(status = rowStatus?.wire, steered = rowSteered)
-            } else {
-                bare
-            }
-            normalizeCache[message.id] = NormalizeCacheEntry(message, next)
-            indexTruncated(message, next)
-            next?.let(normalized::add)
-        }
-        normalizeCache.keys.retainAll(seen)
-        truncatedMessageIdsByBlockKey = truncatedIndex
+        val normalization = windowNormalization.normalize(window.messages)
+        val normalized = normalization.messages
+        truncatedMessageIdsByBlockKey = normalization.truncatedMessageIdsByBlockKey
 
         // P6s: the launcher's `abort-restore` event never reaches the thread
         // (the reducer drops it, as the web's timeline does) — it is read here,
@@ -10240,7 +10210,7 @@ class ChatViewModel(
         reconcileAbortRestore(normalized)
 
         val agentState = inputs.detail?.agentState
-        val reduced = reduceChatBlocks(normalized, agentState)
+        val reduced = timelineMemo.reduce(normalization, agentState, window.epoch)
         // Web `useGoalModeTransitionBanner` (GoalModeBanner.tsx): a banner when the session's goal changes under
         // the open conversation. Only while following the live tail: the history window may hold no goal event
         // at all, and coming back to the tail is not the goal being set. Only when a goal event new to this
@@ -10277,29 +10247,13 @@ class ChatViewModel(
         // renders; user blocks survive projection untouched, so every
         // entry's target block keeps its row and position in the list.
         val outlineItems = buildConversationOutline(reduced.blocks)
-        // `grouped` is the web's default tool-card display: every tool that
-        // may be grouped is, Codex's exploration commands included.
-        // Web `filterConciseChatBlocks`: the concise view filters the thread
-        // before grouping; the status and the outline above keep the whole thread.
-        val concise = inputs.conciseView && inputs.locateTarget.messageAnchorId == null
-        val thread = if (concise) filterConciseChatBlocks(reduced.blocks) else reduced.blocks
-        val visibleBlocks = buildVisibleChatBlocks(
-            filterEmptyReasoning(thread),
-            ToolGroupingOptions(
-                hasMoreMessages = window.hasMore,
-                previousGroups = previousGroups,
-                previousGroupingMode = previousGroupingMode,
-                // Web `getToolCardDisplayPresentation`: `grouped` keeps every
-                // eligible tool in ordinary groups; `compact`/`detailed`
-                // switch to `classified` — only the Codex exploration commands
-                // stay grouped, the rest render standalone (the card's own
-                // compact/detailed rendering is the view's half). The
-                // exploration-collapse switch has no say in `grouped` (web
-                // disables it there), and `null` would collapse the groups by
-                // default — the switch's word is passed as it is.
-                groupingMode = toolGroupingModeOf(inputs.toolCardDisplayMode),
-                codexExplorationCollapsed = inputs.codexExplorationCollapsed,
-            ),
+        // Locate temporarily reveals concise-hidden blocks. Keep the full tree for status and outline.
+        val visibleBlocks = timelineMemo.group(
+            reduced = reduced,
+            concise = inputs.conciseView && inputs.locateTarget.messageAnchorId == null,
+            groupingMode = toolGroupingModeOf(inputs.toolCardDisplayMode),
+            hasMore = window.hasMore,
+            explorationCollapsed = inputs.codexExplorationCollapsed,
         )
         val resolving = inputs.locateTarget as? LocateTarget.Resolving
         val destination = resolving?.destination
@@ -10317,26 +10271,12 @@ class ChatViewModel(
                 search,
             )
         }
-        previousGroups = visibleBlocks.filterIsInstance<ToolGroupBlock>()
-        previousGroupingMode = toolGroupingModeOf(inputs.toolCardDisplayMode)
+        // Publish inspection/epoch and locate facts even when the timeline itself is unchanged.
         inspection.update(visibleBlocks, window.epoch)
-        val sources = visibleBlocks.mapNotNull { block ->
-            when (block) {
-                is AgentTextBlock -> block.text
-                is AgentReasoningBlock -> block.text
-                is ToolCallBlock -> planProposalMarkdown(block.tool)
-                else -> null
-            }
-        }.toSet()
-        // buildUiState runs on pipelineDispatcher, before these rows reach UI.
-        markdownCache.prepare(sources - previousMarkdownSources)
-        previousMarkdownSources = sources
 
         prunePermissionOverrides(agentState, inputs.permissionOverrides)
 
         val isEmpty = visibleBlocks.isEmpty()
-        // syncGeneration 0 = no tail sync has even begun (the moment between
-        // open and syncTail) — still "loading", never a flash of empty state.
         val syncSettled = !window.isSyncingTail && window.syncGeneration > 0
         // The load failed and nothing has been read into the window (web
         // `getMessageWindowLoadStatus`'s `failed` / `retrying` pair). The
@@ -10346,7 +10286,14 @@ class ChatViewModel(
         // blank.
         val coldLoadFailed = window.loadFailed ||
             window.warning != null ||
-            (inputs.detailLoadFailed && window.syncGeneration > 0)
+            (inputs.detailReadFailure != null && window.syncGeneration > 0)
+        // An authoritative empty page is still a snapshot. Background refreshes
+        // must not switch the already-open empty conversation back to skeleton.
+        // A first page that failed never delivered an epoch; a later REST retry of the
+        // detail failure keeps the cold semantics. A settled empty page (an epoch
+        // arrived, even with no rows) is a snapshot: background refreshes must not
+        // flip the already-open empty conversation back to skeleton or failure.
+        val showColdState = isEmpty && (window.epoch == null || coldLoadFailed)
         val flavor = inputs.detail?.metadata?.flavor ?: inputs.summary?.metadata?.flavor
         // Composer-strip context readout rides the session-level usage
         // projection; the window falls back to a flavor/model estimate when
@@ -10369,8 +10316,8 @@ class ChatViewModel(
             header = buildHeader(inputs),
             flavor = flavor,
             basePath = inputs.detail?.metadata?.path ?: inputs.summary?.metadata?.path,
-            blocks = subagentPeeks.project(
-                transcriptProjection.project(visibleBlocks, detailedTerminal = inputs.toolCardDisplayMode == ToolCardDisplayMode.DETAILED),
+            blocks = timelineMemo.transcript(
+                visibleBlocks, detailedTerminal = inputs.toolCardDisplayMode == ToolCardDisplayMode.DETAILED,
             ),
             messageAggregates = aggregateResponseGroups(visibleBlocks),
             processSteps = visibleBlocks.filterIsInstance<ToolCallBlock>().filter(::opensToolProcess)
@@ -10384,14 +10331,17 @@ class ChatViewModel(
             // the skeleton is the first page's alone (web `showSkeleton` is
             // `loadStatus === 'loading'`, and a failed-then-retrying window
             // reads `retrying`).
-            isInitialLoading = isEmpty && !syncSettled && !coldLoadFailed,
-            loadFailed = isEmpty && syncSettled && coldLoadFailed,
-            loadRetrying = isEmpty && window.isSyncingTail && coldLoadFailed,
+            isInitialLoading = showColdState && !syncSettled && !coldLoadFailed,
+            // Web `loadStatus`: settled failure is the notice; the automatic retry's
+            // running word replaces it for as long as that attempt is out.
+            loadFailed = showColdState && coldLoadFailed && !window.isSyncingTail,
+            loadRetrying = showColdState && window.isSyncingTail && coldLoadFailed,
             // With rows on screen the failure is a card over them (web `messages-load-failed`), and it stands
             // while the retry that follows it is out: `loadFailed` is what survives the attempt clearing the
             // warning.
-            tailLoadFailed = !isEmpty && window.loadFailed,
+            tailLoadFailed = !showColdState && window.loadFailed,
             warning = window.warning,
+            messageReadFailure = window.tailFailure ?: inputs.detailReadFailure.takeIf { showColdState && !window.loadFailed },
             // Web `pageLoadError` over the thread: the locate's own exhausted
             // context read is said first — it is the reader's current action —
             // and a history page's failure behind it.
@@ -10400,9 +10350,9 @@ class ChatViewModel(
             historyVersion = window.historyVersion,
             messagesVersion = window.messagesVersion,
             requiresLatestReset = window.requiresLatestReset,
-            inactiveCanResume = buildInactiveCanResume(inputs, visibleMessages.size),
+            inactiveCanResume = buildInactiveCanResume(inputs, normalization.visibleMessageCount),
             inactiveArchived = inputs.detail?.metadata?.lifecycleState == "archived",
-            canEndProcess = buildCanEndProcess(inputs, visibleMessages.size),
+            canEndProcess = buildCanEndProcess(inputs, normalization.visibleMessageCount),
             historyGate = buildHistoryGate(inputs, visibleBlocks),
             sessionStatus = sessionStatus,
             teamRoster = teamRoster,
@@ -10430,6 +10380,7 @@ class ChatViewModel(
                 kind = ChatPageLoadError.Kind.CONTEXT,
                 targetMessageId = failed.target.messageId,
                 locateVersion = failed.version,
+                cause = failed.cause,
             )
         }
         return inputs.pageLoadError
@@ -10565,10 +10516,12 @@ class ChatViewModel(
         return agentSessionId != null && !metadata.machineId.isNullOrBlank()
     }
 
-    // Web's assistant-ui drops blank reasoning parts; hide them before native
-    // presentation too, including in nested agent processes.
+    // Web's assistant-ui drops blank reasoning parts; keep truncated ones so
+    // the reader can still tap to expand and load their full body on demand.
     private fun filterEmptyReasoning(blocks: List<ChatBlock>): List<ChatBlock> =
-        blocks.filterNot { it is AgentReasoningBlock && it.text.isBlank() }.onEach { block ->
+        blocks.filterNot {
+            it is AgentReasoningBlock && it.text.isBlank() && !blockTextPendingFull(it.id)
+        }.onEach { block ->
             if (block is ToolCallBlock && block.children.isNotEmpty()) {
                 block.children = filterEmptyReasoning(block.children)
             }

@@ -223,24 +223,22 @@ class AgentQuotaChipTest {
         compose.waitForIdle()
         val popover = compose.onNodeWithTag("chat-quota-popover").getBoundsInRoot()
         near(288f, popover.width(), "the web's 18rem")
-        near(115.5f, popover.height(), "the web's 115.5: a border, 8, a window of 42.75, 12, another, 8, a border")
+        near(126f, popover.height(), "pillowy popover height with generous 14dp padding")
 
-        // The first window: its name and its figure on one line — 13 in (a border and 12), the figure at the other end.
         val name = compose.onNodeWithText("5h window").getBoundsInRoot()
         val figure = compose.onNodeWithText("已用 42%").getBoundsInRoot()
-        near(13f, name.left - popover.left, "13 in")
+        near(16f, name.left - popover.left, "16 in")
         near(15f, name.height(), "a 12/15 line")
-        near(9f, name.top - popover.top, "a border and 8 under the top")
-        near(13f, popover.right - figure.right, "the figure 13 from the end")
+        near(14f, name.top - popover.top, "14 under the top")
+        near(16f, popover.right - figure.right, "the figure 16 from the end")
         assertEquals(name.top, figure.top)
-        // 4 under it the bar: as wide as the box is inside, 6 tall, filled by the 42 % used.
         val track = compose.onAllNodesWithTag("chat-quota-bar", useUnmergedTree = true)[0].getBoundsInRoot()
-        assertEquals(popover.left + 13.dp, track.left)
-        near(262f, track.width(), "288 less the borders and the 12 at either side")
+        assertEquals(popover.left + 16.dp, track.left)
+        near(256f, track.width(), "288 less 16 padding at either side")
         near(6f, track.height(), "the bar is 6 tall")
         near(4f, track.top - name.bottom, "4 under the name's line (gap-1)")
         val fill = compose.onAllNodesWithTag("chat-quota-bar-fill", useUnmergedTree = true)[0].getBoundsInRoot()
-        near(110f, fill.width(), "42 % of 262 = 110.04 (the web: 110)")
+        near(107.6f, fill.width(), "42 % of 256 = 107.52")
         assertEquals(track.top, fill.top)
         // 4 under the bar, when it resets: the long countdown, a dot, the time (the zone and hour style given).
         val reset = compose.onNodeWithText("还有 2小时13分钟 重置 · 12月6日 11:13").getBoundsInRoot()
@@ -250,7 +248,7 @@ class AgentQuotaChipTest {
         val second = compose.onNodeWithText("Weekly (7d)").getBoundsInRoot()
         near(12f, second.top - reset.bottom, "the windows are 12 apart")
         val secondFill = compose.onAllNodesWithTag("chat-quota-bar-fill", useUnmergedTree = true)[1].getBoundsInRoot()
-        near(166f, secondFill.width(), "63 % of 262 = 165.06 (the web: 166.1 for 63.4 %)")
+        near(162.3f, secondFill.width(), "63.4 % of 256 = 162.3")
         // 3814 minutes on from the fixed now: 2 days, 15 hours and 34 minutes.
         compose.onNodeWithText("还有 2天15小时 重置 · 12月9日 00:34").assertExists()
     }

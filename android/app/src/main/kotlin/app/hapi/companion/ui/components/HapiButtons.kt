@@ -1,8 +1,12 @@
 package app.hapi.companion.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -10,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,11 +58,27 @@ fun HapiButton(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(14.dp)
+    val reducedMotion = rememberReducedMotion()
+    val haptics = rememberHapiHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale = animateFloatAsState(
+        targetValue = if (pressed && enabled && !reducedMotion) 0.96f else 1f,
+        animationSpec = HapiMotion.expressiveSpatialFast(reducedMotion),
+        label = "hapi-button-press-scale",
+    )
     Row(
         modifier = modifier
             .height(if (size == HapiButtonSize.Medium) 36.dp else 32.dp)
-            .graphicsLayer(alpha = if (enabled) 1f else 0.5f, shape = shape, clip = true)
+            .graphicsLayer {
+                alpha = if (enabled) 1f else 0.5f
+                val scale = pressScale.value
+                scaleX = scale
+                scaleY = scale
+                this.shape = shape
+                clip = true
+            }
             .let {
                 when (variant) {
                     HapiButtonVariant.Filled -> it.background(tokens.button)
@@ -65,8 +87,21 @@ fun HapiButton(
                     HapiButtonVariant.Outline -> it
                 }
             }
-            .let { if (variant == HapiButtonVariant.Outline) it.border(1.dp, tokens.border, shape) else it }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .let { if (variant == HapiButtonVariant.Outline) it.border(0.8.dp, tokens.border, shape) else it }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    when (variant) {
+                        HapiButtonVariant.Destructive -> haptics.reject()
+                        HapiButtonVariant.Filled -> haptics.confirm()
+                        HapiButtonVariant.Secondary, HapiButtonVariant.Outline -> haptics.tick()
+                    }
+                    onClick()
+                },
+            )
             .padding(horizontal = if (size == HapiButtonSize.Medium) 16.dp else 12.dp)
             .testTag("hapi-button"),
         verticalAlignment = Alignment.CenterVertically,

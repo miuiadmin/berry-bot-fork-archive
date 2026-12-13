@@ -45,6 +45,7 @@
     <application
         android:name=".HapiApp"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -117,7 +118,7 @@
              the installer can read the downloaded package and nothing else in
              the cache is reachable through this authority. -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name=".feature.settings.UpdateFileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false"
             android:grantUriPermissions="true">

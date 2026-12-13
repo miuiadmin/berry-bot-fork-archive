@@ -1,15 +1,42 @@
 package app.hapi.companion.feature.sessions
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The list's scroll anchor (web `SessionListScrollAnchor`): which survivor holds the viewport, and how far. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
 class ListScrollAnchorTest {
+
+    @get:Rule val compose = createComposeRule()
 
     /** The `LazyListItemInfo` the correction reads: key, offset, and the rest inert. */
     private class Item(override val key: Any, override val offset: Int) : LazyListItemInfo {
@@ -185,5 +212,179 @@ class ListScrollAnchorTest {
             fingerprint(listOf(jobsThenWorking)) != fingerprint(listOf(workingThenJobs)),
             "a row moving between buckets is a change of what composes",
         )
+    }
+
+    @Test
+    fun `bots section collapse changes the fingerprint`() {
+        val recent = listOf(section(SessionSectionKind.RECENT, row("a")))
+        val open = structureFingerprint(recent, false, false, emptyMap(), false, 6, null, true, botsCollapsed = false)
+        val closed = structureFingerprint(recent, false, false, emptyMap(), false, 6, null, true, botsCollapsed = true)
+        assertTrue(open != closed)
+    }
+
+    @Test
+    fun `expanding a collapsed directory group while scrolled keeps header Y fixed and does not auto-scroll`() {
+        val alphaKey = "m1::/repo/alpha"
+        val betaKey = "m1::/repo/beta"
+        val gammaKey = "m1::/repo/gamma"
+        val alphaRows = (1..8).map { row("a$it") }
+        val betaRows = (1..5).map { row("b$it") }
+        val gammaRows = (1..15).map { row("c$it") }
+        var betaCollapsed by mutableStateOf(true)
+        val listState = LazyListState(firstVisibleItemIndex = 3, firstVisibleItemScrollOffset = 0)
+
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                Surface(Modifier.width(412.dp).height(600.dp), color = MaterialTheme.hapiTokens.bg) {
+                    SessionRows(
+                        sections = listOf(
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = alphaRows,
+                                title = "repo/alpha",
+                                key = alphaKey,
+                                collapsed = false,
+                            ),
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = betaRows,
+                                title = "repo/beta",
+                                key = betaKey,
+                                collapsed = betaCollapsed,
+                            ),
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = gammaRows,
+                                title = "repo/gamma",
+                                key = gammaKey,
+                                collapsed = false,
+                            ),
+                        ),
+                        previewLimit = 15,
+                        nowMs = 0L,
+                        listState = listState,
+                        onOpen = { _, _ -> },
+                        onLongPress = { _, _ -> },
+                        onToggleGroup = { key ->
+                            if (key == betaKey) betaCollapsed = !betaCollapsed
+                        },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        assertEquals(3, listState.firstVisibleItemIndex)
+        val beforeIndex = listState.firstVisibleItemIndex
+        val beforeOffset = listState.firstVisibleItemScrollOffset
+        val beforeHeaderTop = compose.onNodeWithTag("directory-header-$betaKey")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .top
+
+        compose.onNodeWithTag("directory-header-$betaKey").performClick()
+        compose.waitForIdle()
+        repeat(4) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
+
+        val afterHeaderBounds = compose.onNodeWithTag("directory-header-$betaKey")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val firstChildBounds = compose.onNodeWithTag("session-row-b1")
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+
+        assertTrue(
+            abs(afterHeaderBounds.top - beforeHeaderTop) <= 1f,
+            "directory header must stay pinned at its Y position on expand: before=$beforeHeaderTop after=${afterHeaderBounds.top}",
+        )
+        assertTrue(
+            firstChildBounds.top >= afterHeaderBounds.bottom,
+            "expanded rows must grow strictly below the tapped header",
+        )
+        assertEquals(beforeIndex, listState.firstVisibleItemIndex, "manual expand must not auto-scroll index")
+        assertEquals(beforeOffset, listState.firstVisibleItemScrollOffset, "manual expand must not auto-scroll offset")
+    }
+
+    @Test
+    fun `clicking expand more when fold button sits at viewport top keeps first expanded row in view`() {
+        val alphaKey = "m1::/repo/alpha"
+        val betaKey = "m1::/repo/beta"
+        val gammaKey = "m1::/repo/gamma"
+        val deltaKey = "m1::/repo/delta"
+        val alphaRows = (1..15).map { row("a$it") }
+        val betaRows = (1..6).map { row("b$it") }
+        val gammaRows = (1..6).map { row("c$it") }
+        val deltaRows = (1..6).map { row("d$it") }
+        // Index layout before unfold: 0=header-alpha, 1=lead, 2..7=a1..a6, 8=fold-alpha.
+        // Trailing 6-row groups keep total height below index 8 > 600dp without adding extra fold buttons.
+        val listState = LazyListState(firstVisibleItemIndex = 8, firstVisibleItemScrollOffset = 0)
+
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                Surface(Modifier.width(412.dp).height(600.dp), color = MaterialTheme.hapiTokens.bg) {
+                    SessionRows(
+                        sections = listOf(
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = alphaRows,
+                                title = "repo/alpha",
+                                key = alphaKey,
+                                collapsed = false,
+                            ),
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = betaRows,
+                                title = "repo/beta",
+                                key = betaKey,
+                                collapsed = false,
+                            ),
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = gammaRows,
+                                title = "repo/gamma",
+                                key = gammaKey,
+                                collapsed = false,
+                            ),
+                            SessionSectionUi(
+                                kind = SessionSectionKind.DIRECTORY,
+                                rows = deltaRows,
+                                title = "repo/delta",
+                                key = deltaKey,
+                                collapsed = false,
+                            ),
+                        ),
+                        previewLimit = 6,
+                        nowMs = 0L,
+                        listState = listState,
+                        onOpen = { _, _ -> },
+                        onLongPress = { _, _ -> },
+                        onToggleGroup = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        assertEquals("fold-$alphaKey", listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key)
+        assertEquals(8, listState.firstVisibleItemIndex)
+        assertEquals(0, listState.firstVisibleItemScrollOffset)
+
+        compose.onNodeWithTag("session-fold-more").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        repeat(4) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
+
+        assertEquals(8, listState.firstVisibleItemIndex)
+        assertEquals(0, listState.firstVisibleItemScrollOffset)
+        assertEquals("a7", listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key)
+        compose.onNodeWithTag("session-row-a7").assertIsDisplayed()
     }
 }

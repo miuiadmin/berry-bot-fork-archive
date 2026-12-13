@@ -63,10 +63,11 @@ class TerminalScreenInputTest {
                 TerminalInputArea(state.value, onWrite = { writes += it })
             }
         }
-        compose.onNodeWithTag("terminal-direct-input").assertDoesNotExist()
-        compose.onNodeWithText("Direct").performClick()
+        compose.onNodeWithTag("terminal-quick-keys-bar").assertExists()
         compose.onNodeWithTag("terminal-direct-input").assertExists()
-        compose.onNodeWithText("Ctrl").performClick()
+        compose.onNodeWithTag("terminal-input-drawer").assertDoesNotExist()
+        compose.onNodeWithTag("terminal-key-ctrl").performClick()
+        compose.onNodeWithTag("terminal-modifier-chip").assertExists()
         compose.runOnIdle {
             checkNotNull(root.terminalKeyboard()).requestFocus()
         }
@@ -94,6 +95,8 @@ class TerminalScreenInputTest {
             assertEquals(6, writes.size)
             state.value = state.value.copy(status = TerminalStatus.Connected)
         }
+        compose.onNodeWithTag("terminal-drawer-toggle").performClick()
+        compose.onNodeWithTag("terminal-input-drawer").assertExists()
         compose.onNodeWithText("Command").performClick()
         compose.onNodeWithTag("terminal-direct-input").assertDoesNotExist()
         compose.runOnIdle {
@@ -207,6 +210,113 @@ class TerminalScreenInputTest {
         compose.onNodeWithText("Terminal startup timed out.").assertExists()
         compose.onNodeWithText("Retry").performClick()
         compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun `reconnecting banner shows amber strip with Retry now`() {
+        var retries = 0
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                TerminalBanners(
+                    state = TerminalUiState(
+                        status = TerminalStatus.Reconnecting("ping timeout"),
+                        session = TerminalSessionUi(loaded = true, active = true),
+                        snapshot = TerminalEmulator().snapshot(),
+                        fontSizeSp = 13,
+                    ),
+                    onRetry = { retries += 1 },
+                )
+            }
+        }
+        compose.onNodeWithTag("terminal-reconnecting-banner").assertExists()
+        compose.onNodeWithTag("terminal-error-banner").assertDoesNotExist()
+        compose.onNodeWithTag("terminal-reconnecting-retry").performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun `session detail load failure shows error banner with Retry`() {
+        var retries = 0
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                TerminalBanners(
+                    state = TerminalUiState(
+                        status = TerminalStatus.Idle,
+                        session = TerminalSessionUi(
+                            loaded = false,
+                            active = false,
+                            loadError = "hub unreachable",
+                        ),
+                        snapshot = TerminalEmulator().snapshot(),
+                        fontSizeSp = 13,
+                    ),
+                    onRetry = { retries += 1 },
+                )
+            }
+        }
+        compose.onNodeWithTag("terminal-session-load-error-banner").assertExists()
+        compose.onNodeWithText("hub unreachable").assertExists()
+        compose.onNodeWithText("Retry").performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun `overflow choice dialog exposes font controls and terminal actions`() {
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                TerminalOverflowMenuDialog(
+                    fontSizeSp = 15,
+                    hasBufferContent = true,
+                    canQuoteToChat = true,
+                    inputEnabled = true,
+                    canReconnect = true,
+                    onStepFont = { up -> actions += if (up) "font+" else "font-" },
+                    onResetFont = { actions += "font-reset" },
+                    onCopyVisible = { actions += "copy-visible" },
+                    onCopyBuffer = { actions += "copy-buffer" },
+                    onQuoteBuffer = { actions += "quote-buffer" },
+                    onPaste = { actions += "paste" },
+                    onClearScreen = { actions += "clear" },
+                    onReconnect = { actions += "reconnect" },
+                    onDismiss = { actions += "dismiss" },
+                )
+            }
+        }
+        compose.onNodeWithTag("terminal-overflow-dialog").assertExists()
+        compose.onNodeWithTag("terminal-font-current").assertExists()
+        compose.onNodeWithTag("terminal-font-decrease").performClick()
+        compose.onNodeWithTag("terminal-font-increase").performClick()
+        compose.onNodeWithTag("terminal-font-reset").performClick()
+        compose.onNodeWithTag("terminal-menu-clear").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("font-", "font+", "font-reset", "clear", "dismiss"), actions)
+        }
+    }
+
+    @Test
+    fun `search bar renders match counter and invokes prev next close`() {
+        val events = mutableListOf<String>()
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                TerminalSearchBar(
+                    query = "err",
+                    matchCount = 5,
+                    activeMatchIndex = 0,
+                    onQueryChange = { events += "q:$it" },
+                    onPrevious = { events += "prev" },
+                    onNext = { events += "next" },
+                    onClose = { events += "close" },
+                )
+            }
+        }
+        compose.onNodeWithText("1/5").assertExists()
+        compose.onNodeWithTag("terminal-search-next").performClick()
+        compose.onNodeWithTag("terminal-search-prev").performClick()
+        compose.onNodeWithTag("terminal-search-close").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("next", "prev", "close"), events)
+        }
     }
 
     @Test

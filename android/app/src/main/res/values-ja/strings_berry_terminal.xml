@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_terminal_status_reconnecting">再接続中…</string>
+    <string name="berry_terminal_reconnecting_banner">接続が切れました。再接続中…</string>
+    <string name="berry_terminal_reconnecting_banner_reason">再接続中（%1$s）…</string>
+    <string name="berry_terminal_retry_now">今すぐ再試行</string>
+    <string name="berry_terminal_session_load_failed">セッション情報の読み込みに失敗しました。</string>
+    <string name="berry_terminal_search">出力を検索</string>
+    <string name="berry_terminal_search_placeholder">端末内を検索…</string>
+    <string name="berry_terminal_search_prev">前の一致</string>
+    <string name="berry_terminal_search_next">次の一致</string>
+    <string name="berry_terminal_search_close">検索を閉じる</string>
+    <string name="berry_terminal_enter_fullscreen">全画面表示</string>
+    <string name="berry_terminal_exit_fullscreen">全画面を終了</string>
+    <string name="berry_terminal_more_actions">その他の端末操作</string>
+    <string name="berry_terminal_font_reset">リセット</string>
+    <string name="berry_terminal_clear_screen">画面をクリア</string>
+    <string name="berry_terminal_reconnect">再接続</string>
+    <string name="berry_terminal_jump_to_bottom">最下部へ</string>
+    <string name="berry_terminal_new_output">新しい出力があります</string>
+    <string name="berry_terminal_keyboard_toggle">キーボード切替</string>
+    <string name="berry_terminal_more_keys">拡張キーとコマンドモード</string>
+    <string name="berry_terminal_quick_keys_bar">端末クイックキー</string>
+    <string name="berry_terminal_modifier_armed_ctrl">Ctrl 有効</string>
+    <string name="berry_terminal_modifier_armed_alt">Alt 有効</string>
+    <string name="berry_terminal_actions_section">操作</string>
+</resources>

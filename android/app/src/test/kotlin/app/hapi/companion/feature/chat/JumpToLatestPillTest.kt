@@ -1,7 +1,9 @@
 package app.hapi.companion.feature.chat
 
+import android.view.View
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,7 +12,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import app.hapi.companion.specimens.pixelsOf
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.companion.ui.theme.hapiTokens
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +79,40 @@ class JumpToLatestPillTest {
         mount(unseenCount = 0)
         compose.onAllNodesWithTag("chat-latest-unseen", useUnmergedTree = true).assertCountEquals(0)
         compose.onNodeWithContentDescription("Scroll to bottom").assertExists()
+    }
+
+    @Test
+    fun `arrow and count use the same neutral surface in light theme`() = assertNeutralSurface(dark = false)
+
+    @Test
+    fun `arrow and count use the same neutral surface in dark theme`() = assertNeutralSurface(dark = true)
+
+    private fun assertNeutralSurface(dark: Boolean) {
+        val count = mutableStateOf(0)
+        lateinit var view: View
+        var expectedFill = 0
+        compose.setContent {
+            HapiTheme(darkTheme = dark, dynamicColor = false) {
+                view = LocalView.current
+                expectedFill = MaterialTheme.hapiTokens.dialogBg.toArgb()
+                Surface { JumpToLatestButton(jumping = false, onClick = {}, unseenCount = count.value) }
+            }
+        }
+        val button = compose.onNodeWithTag("chat-latest", useUnmergedTree = true)
+        val arrowBounds = button.fetchSemanticsNode().touchBoundsInRoot
+        with(compose.density) {
+            kotlin.test.assertTrue(arrowBounds.width.toDp() >= 48.dp)
+            kotlin.test.assertTrue(arrowBounds.height.toDp() >= 48.dp)
+        }
+        fun interiorPixel(): Int {
+            val image = compose.pixelsOf(view, "chat-latest")
+            return image.getPixel(image.width / 5, image.height / 2)
+        }
+        assertEquals(expectedFill, interiorPixel())
+        compose.runOnIdle { count.value = 3 }
+        compose.onNodeWithText("3").assertExists()
+        assertEquals(arrowBounds, button.fetchSemanticsNode().touchBoundsInRoot)
+        assertEquals(expectedFill, interiorPixel())
     }
 
     @Test

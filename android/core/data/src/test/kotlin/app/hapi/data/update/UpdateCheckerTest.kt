@@ -13,7 +13,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 
 /**
- * `GET /repos/miuiadmin/berry-hapi-android/releases/latest` against
+ * `GET /repos/miuiadmin/berry-bot/releases/latest` against
  * MockWebServer: what the parser keeps, which asset wins the comparison, and
  * what each way of not answering turns into.
  */
@@ -248,5 +248,90 @@ class UpdateCheckerTest {
         }.failure
 
         assertEquals(UpdateFailure.Offline, failure)
+    }
+
+    @Test
+    fun `a newer ten-digit epoch-second asset is an available update`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                releaseJson(
+                    tag = "v0.0.6-v29.278-stack",
+                    assets = """
+                        [
+                          {"name": "berry-hapi-android-0.0.6-v29.278-stack-1797065600.apk",
+                           "browser_download_url": "https://example.test/berry-new.apk", "size": 52428800}
+                        ]
+                    """.trimIndent(),
+                ),
+            ),
+        )
+
+        val result = checker(currentVersionCode = 1797065597).check()
+
+        val update = assertIs<UpdateCheckResult.Available>(result).update
+        assertEquals("v0.0.6-v29.278-stack", update.tagName)
+        assertEquals("0.0.6-v29.278-stack", update.versionName)
+        assertEquals(1797065600, update.versionCode)
+        assertEquals("berry-hapi-android-0.0.6-v29.278-stack-1797065600.apk", update.apk.name)
+        assertEquals("https://example.test/berry-new.apk", update.apk.url)
+        assertEquals(52_428_800L, update.apk.sizeBytes)
+    }
+
+    @Test
+    fun `the same or older ten-digit epoch-second asset is up to date`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                releaseJson(
+                    tag = "v0.0.5-v29.270-stack",
+                    assets = """[{"name": "berry-hapi-android-0.0.5-v29.270-stack-1797065597.apk",
+                        "browser_download_url": "https://example.test/berry-same.apk", "size": 100}]""",
+                ),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                releaseJson(
+                    tag = "v0.0.4-v29.268-stack",
+                    assets = """[{"name": "berry-hapi-android-0.0.4-v29.268-stack-1797065500.apk",
+                        "browser_download_url": "https://example.test/berry-old.apk", "size": 100}]""",
+                ),
+            ),
+        )
+
+        val same = assertIs<UpdateCheckResult.UpToDate>(checker(currentVersionCode = 1797065597).check())
+        assertEquals(1797065597, same.remoteVersionCode)
+        val older = assertIs<UpdateCheckResult.UpToDate>(checker(currentVersionCode = 1797065597).check())
+        assertEquals(1797065500, older.remoteVersionCode)
+    }
+
+    @Test
+    fun `a ten-digit asset exceeding Int MAX_VALUE is rejected as no apk asset`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                releaseJson(
+                    tag = "v0.0.6-v29.278-stack",
+                    assets = """[{"name": "berry-hapi-android-0.0.6-v29.278-stack-2147483648.apk",
+                        "browser_download_url": "https://example.test/overflow1.apk", "size": 100}]""",
+                ),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                releaseJson(
+                    tag = "v0.0.6-v29.278-stack",
+                    assets = """[{"name": "berry-hapi-android-0.0.6-v29.278-stack-9999999999.apk",
+                        "browser_download_url": "https://example.test/overflow2.apk", "size": 100}]""",
+                ),
+            ),
+        )
+
+        assertEquals(
+            UpdateFailure.NoApkAsset,
+            assertFailsWith<UpdateFailureException> { checker(currentVersionCode = 1797065597).check() }.failure,
+        )
+        assertEquals(
+            UpdateFailure.NoApkAsset,
+            assertFailsWith<UpdateFailureException> { checker(currentVersionCode = 1797065597).check() }.failure,
+        )
     }
 }

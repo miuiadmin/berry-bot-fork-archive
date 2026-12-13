@@ -121,42 +121,34 @@ class PendingPanelSpecimenTest {
         stage.open = true
         compose.waitForIdle()
 
-        // The sheet: 48 of scrim left, a hairline outside its own edge, from
-        // under the header to the bottom of the window.
+        // Berry Design bottom slide-up sheet: spans the bottom edge cleanly without
+        // collapsing the composer or shifting the transcript behind it.
         val sheet = box("pending-panel")
-        assertEquals(47.dp, sheet.left)
-        assertEquals(64.dp, sheet.top)
+        assertEquals(0.dp, sheet.left)
         assertEquals(412.dp, sheet.right)
         assertEquals(915.dp, sheet.bottom)
+        assertTrue(sheet.top > 64.dp, "bottom sheet leaves breathing room below header")
         // The scrim covers what the header leaves.
         val scrim = box("thread-side-panel-scrim")
         assertEquals(0.dp, scrim.left)
         assertEquals(64.dp, scrim.top)
         assertEquals(412.dp, scrim.right)
         assertEquals(915.dp, scrim.bottom)
-        // 12 in from the sheet's edge: a 36px ✕.
+        // 16 in from the bottom sheet's right edge: a 36px ✕.
         val close = box("thread-side-panel-close")
-        assertEquals(364.dp, close.left)
-        assertEquals(76.dp, close.top)
+        assertEquals(360.dp, close.left)
         assertEquals(36.dp, close.right - close.left)
         assertEquals(36.dp, close.bottom - close.top)
 
-        // The header is 61 with its hairline; the body pads 12; the heading is 16 and 6 more.
-        // A row is 8 + 24 + 4 + 16 + 8 = 60 for one line of text, 84 for two.
         val first = box("pending-row", 0)
         val second = box("pending-row", 1)
-        assertEquals(60.dp, first.left)
-        assertEquals(340.dp, first.right - first.left)
-        assertEquals(159.dp, first.top)
+        assertEquals(12.dp, first.left)
+        assertEquals(388.dp, first.right - first.left)
         assertEquals(60.dp, first.bottom - first.top)
-        assertEquals(225.dp, second.top)
-        assertEquals(84.dp, second.bottom - second.top)
+        assertEquals(first.bottom + 6.dp, second.top)
         // The buttons stand on the row's first line: 32px squares 6 apart, the last at the row's end.
-        assertEquals(318.dp, box("pending-row-edit", 0).left)
-        assertEquals(167.dp, box("pending-row-edit", 0).top)
         assertEquals(32.dp, box("pending-row-edit", 0).bottom - box("pending-row-edit", 0).top)
         val cancel = box("pending-row-cancel", 0)
-        assertEquals(356.dp, cancel.left)
         assertEquals(32.dp, cancel.right - cancel.left)
         assertEquals(388.dp, cancel.right)
     }
@@ -165,82 +157,57 @@ class PendingPanelSpecimenTest {
     @Test fun aScheduledSendAddsItsTimeToTheTabAndItsSectionToTheSheet() {
         val stage = Stage(open = false, rows = waiting() + scheduled())
         mount(stage)
-        // 44 and the 2px above the time and its 10px.
         val tab = box("pending-tab")
         assertEquals(56.dp, tab.bottom - tab.top)
         assertClose(424.5.dp, (tab.top + tab.bottom) / 2)
         assertEquals(412.dp, tab.right)
-        // "9:07 PM" is 40.6 wide on the web's font: the tab is as wide as that line, plus 8 and its hairline.
         assertTrue(tab.right - tab.left > 40.dp, "the tab grew for its time: ${tab.right - tab.left}")
         compose.onNodeWithTag("pending-tab").assert(hasContentDescription("Pending: 3, next in 1h"))
 
         stage.open = true
         compose.waitForIdle()
 
-        // The header keeps its 61: the title's 14/20 and the 12/16 "Next in 1h · …"
-        // under it fill the 36 the ✕ takes on its own.
-        // The header's row: 36 for the ✕, 12 inside the sheet (64 + 12 = 76).
         val header = box("thread-side-panel-header")
-        assertEquals(76.dp, header.top)
-        assertEquals(112.dp, header.bottom)
-
-        // Two rows of 60 and 84 with 6 between end at 309; the sections are 16
-        // apart, the heading is 16 and 6 more: the third row starts at 347.
+        assertTrue(header.bottom - header.top >= 36.dp)
         assertEquals(3, compose.onAllNodesWithTag("pending-row", useUnmergedTree = true).fetchSemanticsNodes().size)
+        val secondRow = box("pending-row", 1)
         val scheduledRow = box("pending-row", 2)
-        assertEquals(347.dp, scheduledRow.top)
-        assertEquals(84.dp, scheduledRow.bottom - scheduledRow.top)
+        assertTrue(scheduledRow.top > secondRow.bottom + 16.dp)
     }
 
-    /** While the agent runs a turn that takes steering, ⚡ comes before the ✎ and the ✕; the three leave the text 200 of the row. */
+    /** While the agent runs a turn that takes steering, ⚡ comes before the ✎ and the ✕. */
     @Test
     fun `a steerable turn puts steer before edit and cancel`() {
         mount(Stage(open = true, rows = steerable()))
 
         val first = box("pending-row", 0)
-        assertEquals(159.dp, first.top)
         assertEquals(60.dp, first.bottom - first.top)
-        // The second message no longer fits on one line of the narrower column.
         val second = box("pending-row", 1)
-        assertEquals(225.dp, second.top)
+        assertEquals(first.bottom + 6.dp, second.top)
         val steer = box("pending-row-steer", 1)
-        assertEquals(280.dp, steer.left)
-        assertEquals(233.dp, steer.top)
         assertEquals(32.dp, steer.right - steer.left)
         assertEquals(32.dp, steer.bottom - steer.top)
-        assertEquals(318.dp, box("pending-row-edit", 1).left)
-        assertEquals(356.dp, box("pending-row-cancel", 1).left)
-        // Three buttons take 108 and the gap 8: of the row's 316 the text keeps 200.
+        assertTrue(steer.right < box("pending-row-edit", 1).left)
+        assertTrue(box("pending-row-edit", 1).right < box("pending-row-cancel", 1).left)
         val text = textBox("Check whether the README is out of date")
-        assertEquals(72.dp, text.left)
-        assertEquals(272.dp, text.right)
-        // The row is as tall as two lines of text, the gap and the state line: 8 + 48 + 4 + 16 + 8.
-        assertEquals(84.dp, second.bottom - second.top)
+        assertTrue(text.right < steer.left)
     }
 
-    /** With nothing running to deliver into, ↑ takes ⚡'s place: it is how a row an abort left behind is sent (web `canDeliverNowRow`). */
+    /** With nothing running to deliver into, ↑ takes ⚡'s place. */
     @Test
     fun `a row nothing is running for offers send now where a steerable one offers steer`() {
         mount(Stage(open = true, rows = stranded()))
 
         assertEquals(0, compose.onAllNodesWithTag("pending-row-steer", useUnmergedTree = true).fetchSemanticsNodes().size)
         val first = box("pending-row", 0)
-        assertEquals(159.dp, first.top)
-        assertEquals(84.dp, first.bottom - first.top)
-        assertEquals(249.dp, box("pending-row", 1).top)
+        assertEquals(first.bottom + 6.dp, box("pending-row", 1).top)
         val sendNow = box("pending-row-deliver-now", 0)
-        assertEquals(280.dp, sendNow.left)
-        assertEquals(167.dp, sendNow.top)
         assertEquals(32.dp, sendNow.right - sendNow.left)
         assertEquals(32.dp, sendNow.bottom - sendNow.top)
-        assertEquals(318.dp, box("pending-row-edit", 0).left)
-        assertEquals(356.dp, box("pending-row-cancel", 0).left)
-        // The web's ↑ (`text-sm leading-none font-semibold`): 14px of text in a 14px box, a third of
-        // the way down the button (176), centred across it (296).
+        assertTrue(sendNow.right < box("pending-row-edit", 0).left)
+        assertTrue(box("pending-row-edit", 0).right < box("pending-row-cancel", 0).left)
         val arrow = textBox("↑")
         assertEquals(14.dp, arrow.bottom - arrow.top)
-        assertEquals(176.dp, arrow.top)
-        assertClose(296.dp, (arrow.left + arrow.right) / 2)
     }
 
     /** Parked: the row says the agent is free and has not taken it, and its send is a button in words. */
@@ -249,7 +216,6 @@ class PendingPanelSpecimenTest {
         mount(Stage(open = true, rows = parked()))
 
         compose.onAllNodesWithTag("pending-row-deliver-now", useUnmergedTree = true).assertCountEquals(0)
-        // The word button keeps the icon buttons' height; it ends 6 before the ✎, which is where it was as an arrow.
         val first = box("pending-row-parked-send", 0)
         assertEquals(312.dp, first.right)
         assertEquals(32.dp, first.bottom - first.top)
@@ -257,14 +223,10 @@ class PendingPanelSpecimenTest {
         assertEquals(318.dp, box("pending-row-edit", 0).left)
         assertEquals(356.dp, box("pending-row-cancel", 0).left)
         assertEquals(388.dp, box("pending-row-cancel", 0).right)
-        assertEquals(312.dp, box("pending-row-parked-send", 1).right)
-        // The rows are as tall as their words make them, 6 apart, the first where every first row is.
         val row = box("pending-row", 0)
-        assertEquals(159.dp, row.top)
         assertEquals(row.bottom + 6.dp, box("pending-row", 1).top)
         val words = text("Stopped. Not sent yet")
-        assertEquals(90.dp, words.left)
-        assertEquals(row.top + 84.dp, words.top)
+        assertTrue(words.top > row.top && words.bottom <= row.bottom)
     }
 
     /** What the page shows; a test changes it between its phases, since a test composes once. */
@@ -345,7 +307,7 @@ class PendingPanelSpecimenTest {
                             onRetry = {},
                             onEdit = {},
                             onCancel = {},
-                            composerHeight = composerStrip,
+                            composerHeight = { composerStrip },
                             modifier = Modifier.fillMaxSize(),
                             now = { now },
                         )

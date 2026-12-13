@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_terminal_status_reconnecting">Reconnecting…</string>
+    <string name="berry_terminal_reconnecting_banner">Connection lost. Reconnecting…</string>
+    <string name="berry_terminal_reconnecting_banner_reason">Reconnecting (%1$s)…</string>
+    <string name="berry_terminal_retry_now">Retry now</string>
+    <string name="berry_terminal_session_load_failed">Failed to load session details.</string>
+    <string name="berry_terminal_search">Search output</string>
+    <string name="berry_terminal_search_placeholder">Find in terminal…</string>
+    <string name="berry_terminal_search_prev">Previous match</string>
+    <string name="berry_terminal_search_next">Next match</string>
+    <string name="berry_terminal_search_close">Close search</string>
+    <string name="berry_terminal_enter_fullscreen">Enter fullscreen</string>
+    <string name="berry_terminal_exit_fullscreen">Exit fullscreen</string>
+    <string name="berry_terminal_more_actions">More terminal actions</string>
+    <string name="berry_terminal_font_reset">Reset</string>
+    <string name="berry_terminal_clear_screen">Clear screen</string>
+    <string name="berry_terminal_reconnect">Reconnect</string>
+    <string name="berry_terminal_jump_to_bottom">Bottom</string>
+    <string name="berry_terminal_new_output">New output available</string>
+    <string name="berry_terminal_keyboard_toggle">Toggle keyboard</string>
+    <string name="berry_terminal_more_keys">More keys &amp; command mode</string>
+    <string name="berry_terminal_quick_keys_bar">Terminal quick keys</string>
+    <string name="berry_terminal_modifier_armed_ctrl">Ctrl active</string>
+    <string name="berry_terminal_modifier_armed_alt">Alt active</string>
+    <string name="berry_terminal_actions_section">Actions</string>
+</resources>

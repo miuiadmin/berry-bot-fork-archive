@@ -1,0 +1,4 @@
+<resources>
+    <string name="floating_toast_open_chat">打开会话</string>
+    <string name="floating_toast_dismiss">关闭通知</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="toast_recovery_review">查看通知</string>
+    <string name="toast_recovery_open_sessions">打开会话列表</string>
+    <string name="toast_recovery_clear_reminder">清除额外通知提醒</string>
+    <plurals name="toast_recovery_more_from_source">
+        <item quantity="other">另有 %d 条通知。打开会话列表可查看待处理请求和任务结果。</item>
+    </plurals>
+    <plurals name="toast_recovery_more">
+        <item quantity="other">另有 %d 条通知，此处不再保留详情。</item>
+    </plurals>
+</resources>

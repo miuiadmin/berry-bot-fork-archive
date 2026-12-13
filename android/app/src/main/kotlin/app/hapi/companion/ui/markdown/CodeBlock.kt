@@ -1,5 +1,6 @@
 package app.hapi.companion.ui.markdown
 
+import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +23,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.testTag
+import app.hapi.companion.ui.components.rememberFullTextCopy
+import app.hapi.companion.ui.theme.HapiPalette
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.ui.components.HapiIcons
@@ -60,7 +66,6 @@ import dev.snipme.highlights.model.BoldHighlight
 import dev.snipme.highlights.model.CodeHighlight
 import dev.snipme.highlights.model.ColorHighlight
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * How much of a block is coloured (P6y). Highlighting is budgeted, never
@@ -119,8 +124,8 @@ private val CodeBodyVertical = 14.dp
 private val GUTTER_PADDING = 24.dp
 
 private data class HighlightKey(
-    val codeHash: Int,
-    val codeLength: Int,
+    /** Exact colored prefix, never the potentially huge uncolored suffix. */
+    val source: String,
     val language: String?,
     val dark: Boolean,
     val text: Int,
@@ -150,15 +155,15 @@ private object HighlightCache {
     @Synchronized
     fun put(key: HighlightKey, value: List<CodeHighlight>) {
         // The same block is one entry: replacing it is not a second block's worth of characters.
-        map.remove(key)?.let { chars -= key.codeLength }
+        map.remove(key)?.let { chars -= key.source.length }
         map[key] = value
-        chars += key.codeLength
+        chars += key.source.length
         // Access order is least-recently-used first, so dropping from the front keeps the
         // blocks the reader is actually looking at.
         while (map.size > 1 && (map.size > HIGHLIGHT_CACHE_SIZE || chars > HIGHLIGHT_CACHE_MAX_CHARS)) {
             val eldest = map.entries.first()
             map.remove(eldest.key)
-            chars -= eldest.key.codeLength
+            chars -= eldest.key.source.length
         }
     }
 
@@ -172,6 +177,14 @@ private object HighlightCache {
         chars = 0
     }
 }
+
+/** Shared CPU budget: a visible transcript or terminal burst cannot start a worker per card. */
+private val codeHighlightPreparation = CodeHighlightPreparation(
+    dispatcher = Dispatchers.Default,
+    parallelism = 2,
+    cached = HighlightCache::get,
+    publish = HighlightCache::put,
+) { key -> CodeHighlighter.highlight(key.source, key.language, CodeColors(key.dark, key.text)) }
 
 /**
  * Test seam (P6y): the highlight cache's own view of itself — `(entries,
@@ -188,12 +201,12 @@ internal fun highlightCachePut(
     textColorArgb: Int,
     spans: List<CodeHighlight> = emptyList(),
 ) {
-    HighlightCache.put(HighlightKey(code.hashCode(), code.length, language?.lowercase(), dark, textColorArgb), spans)
+    HighlightCache.put(HighlightKey(code, language?.lowercase(), dark, textColorArgb), spans)
 }
 
 /** Test seam (P6y): reads [code]'s entry (and so refreshes its place in the LRU order). */
 internal fun highlightCacheGet(code: String, language: String?, dark: Boolean, textColorArgb: Int): List<CodeHighlight>? =
-    HighlightCache.get(HighlightKey(code.hashCode(), code.length, language?.lowercase(), dark, textColorArgb))
+    HighlightCache.get(HighlightKey(code, language?.lowercase(), dark, textColorArgb))
 
 /** Test seam (P6y): empties the cache, so a budget test starts from zero whatever ran before it. */
 internal fun highlightCacheClear() = HighlightCache.clear()
@@ -215,11 +228,20 @@ private val compactCodeLine = HapiTypography.wholeLines(HapiTypography.code.copy
 
 /** The header's label, `text-[11px] uppercase tracking-[0.08em]`, its line box whole. */
 private val codeLabel = HapiTypography.wholeLines(
-    HapiTypography.code.copy(fontSize = 11.sp, lineHeight = 16.5.sp, letterSpacing = 0.88.sp),
+    HapiTypography.code.copy(fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.88.sp),
 )
-private val markdownCodeLabel = codeLabel.copy(lineHeight = 28.sp)
+private val markdownCodeLabel = codeLabel
 
-private val truncatedLabelStyle = HapiTypography.wholeLines(HapiTypography.caption.copy(fontSize = 10.sp, lineHeight = 15.sp))
+/** Canonical lowercase language badge label, or uppercased explicit title (e.g. STDOUT, LOGS). */
+internal fun formatCodeBadgeLabel(title: String?, language: String?, fallbackLabel: String): String {
+    val explicitTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicitTitle != null) return explicitTitle.uppercase(Locale.ROOT)
+    val rawLang = language?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+    if (rawLang != null) return rawLang.lowercase(Locale.ROOT)
+    return fallbackLabel.trim().lowercase(Locale.ROOT)
+}
+
+private val truncatedLabelStyle = HapiTypography.wholeLines(HapiTypography.caption.copy(fontSize = 11.sp, lineHeight = 16.sp))
 
 /** A 22px button of the code header (`rounded-md p-1`), as wide and tall as it looks. */
 @Composable
@@ -284,37 +306,24 @@ fun CodeBlock(
     val tokens = MaterialTheme.hapiTokens
     val codeWrap = LocalCodeWrap.current
     val textColor = LocalContentColor.current
-    // The web's `stripTrailingNewline`: one newline at the end closes the
-    // last line, it does not start another (the gutter and the code both).
-    val shown = remember(code) { code.removeSuffix("\n") }
-    val lines = remember(shown) { countLines(shown) }
     val bodyStyle = codeLineOr(compact)
-    // Nothing left to lay out still takes its line.
-    val oneLine = if (shown.isEmpty()) with(LocalDensity.current) { bodyStyle.lineHeight.toDp() } else 0.dp
-    val collapsed = collapseLongContent && (code.length > COLLAPSE_CHAR_THRESHOLD || lines > COLLAPSE_LINE_THRESHOLD)
     // When collapsed, only highlight and lay out the visible prefix instead of
     // measuring tens of thousands of hidden lines just to clip them at collapsedHeight.
     val previewMaxLines = remember(collapsedHeight, bodyStyle) {
         val lineHeightSp = bodyStyle.lineHeight.value.coerceAtLeast(12f)
         maxOf(COLLAPSE_PREVIEW_MIN_LINES, (collapsedHeight.value / lineHeightSp).toInt() + 6)
     }
-    val renderedCode = remember(shown, collapsed, previewMaxLines) {
-        if (collapsed) truncateCollapsedPreview(shown, previewMaxLines, COLLAPSE_PREVIEW_MAX_CHARS) else shown
+    val body = remember(code, collapseLongContent, previewMaxLines) {
+        codeBlockBody(code, collapseLongContent, previewMaxLines)
     }
-    val renderedLines = remember(renderedCode, lines, collapsed) {
-        if (collapsed) countLines(renderedCode) else lines
-    }
-    val lineNumbers = remember(startLine, renderedLines) {
-        buildString(renderedLines * 5) {
-            for (i in 0 until renderedLines) {
-                if (i > 0) append('\n')
-                append(startLine + i)
-            }
-        }
-    }
-    // CSS `uppercase`; Compose 1.8 has no text transform, so the label itself is.
-    val label = (title?.takeIf { it.isNotBlank() } ?: language?.takeIf { it != "unknown" } ?: fallbackLabel)
-        .lowercase().uppercase()
+    var userExpanded by remember(code) { mutableStateOf(false) }
+    val collapsed = body.collapsed && !userExpanded
+    val renderedCode = body.rendered
+    val renderedLines = body.lines
+    // Nothing left to lay out still takes its line, unlike a heavily clipped preview.
+    val oneLine = if (code.isEmpty() || code == "\n") with(LocalDensity.current) { bodyStyle.lineHeight.toDp() } else 0.dp
+    // Canonical lowercase language badge label, or uppercased explicit title (e.g. STDOUT, LOGS).
+    val label = formatCodeBadgeLabel(title, language, fallbackLabel)
 
     Box(modifier) {
         Column(
@@ -332,7 +341,7 @@ fun CodeBlock(
                     .testTag("code-header")
                     .fillMaxWidth()
                     .background(colors.codeHeaderBackground)
-                    .padding(start = 22.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -344,7 +353,9 @@ fun CodeBlock(
                     overflow = TextOverflow.Ellipsis,
                     // Fill the remainder so short labels cannot pull the action
                     // away from the trailing edge (weight(fill = false) did).
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("code-lang-badge"),
                 )
                 if (showActions) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -361,10 +372,65 @@ fun CodeBlock(
                                 tint = if (codeWrap.wrap) MaterialTheme.colorScheme.onSurface else colors.codeHeaderForeground,
                             )
                         }
-                        FullTextAction(code, compact = true, buttonSize = 22.dp, glyphSize = 14.dp)
+                        val copyState = rememberFullTextCopy(code, revertAfterMs = CODE_COPY_REVERT_MS)
+                        val copiedVisual = copyState.copied && !copyState.export
+                        val copiedText = stringResource(R.string.berry_md_code_copied)
+                        val copyDescription = copyState.label
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .testTag("code-copy-button")
+                                .heightIn(min = 22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .then(
+                                    if (copiedVisual) Modifier.background(HapiPalette.green500.copy(alpha = 0.10f))
+                                    else Modifier,
+                                )
+                                .clickable(enabled = !copyState.busy, onClickLabel = copyDescription, onClick = copyState.invoke)
+                                .semantics { contentDescription = copyDescription }
+                                .padding(horizontal = if (copiedVisual) 6.dp else 4.dp, vertical = 2.dp),
+                        ) {
+                            if (copiedVisual) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HapiIcons.Check,
+                                        contentDescription = null,
+                                        tint = HapiPalette.green500,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = copiedText,
+                                        style = HapiTypography.wholeLines(
+                                            HapiTypography.caption.copy(
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                        ),
+                                        color = HapiPalette.green500,
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = HapiIcons.Copy,
+                                    contentDescription = null,
+                                    tint = colors.codeHeaderForeground,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(MaterialTheme.hapiTokens.border),
+            )
             Box(
                 modifier = Modifier
                     .testTag("code-body")
@@ -386,7 +452,10 @@ fun CodeBlock(
                     // two or three rows (a two-column layout would not: the
                     // code column grows, the gutter's line does not).
                     val highlighted = highlightedCode(renderedCode, language, textColor)
-                    val wrapped = remember(renderedCode, startLine) { wrappedCodeLines(renderedCode, startLine) }
+                    val styleEnd = remember(highlighted) { codeStyleEnd(highlighted) }
+                    val wrapped = remember(renderedCode, startLine, renderedLines) {
+                        wrappedCodeLines(renderedCode, startLine, renderedLines)
+                    }
                     val gutterMin = gutterWidth(bodyStyle, maxOf(digits(startLine + renderedLines - 1), 3))
                     Column(
                         modifier = Modifier
@@ -396,6 +465,7 @@ fun CodeBlock(
                             .padding(top = CodeBodyVertical, bottom = CodeBodyVertical),
                     ) {
                         for (line in wrapped) {
+                            val bodyLine = wrappedCodeLineText(renderedCode, highlighted, line, styleEnd)
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Text(
                                     text = line.number.toString(),
@@ -416,7 +486,7 @@ fun CodeBlock(
                                     // newline are clipped by the slice, so the
                                     // colour of every line is the colour the
                                     // whole block gives it.
-                                    text = highlighted.subSequence(line.start, line.end),
+                                    text = bodyLine,
                                     style = bodyStyle,
                                     softWrap = true,
                                     color = textColor,
@@ -428,6 +498,14 @@ fun CodeBlock(
                         }
                     }
                 } else {
+                    val lineNumbers = remember(startLine, renderedLines) {
+                        buildString(renderedLines * 5) {
+                            for (i in 0 until renderedLines) {
+                                if (i > 0) append('\n')
+                                append(startLine + i)
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -464,6 +542,22 @@ fun CodeBlock(
                 }
             }
         }
+            if (body.collapsed && userExpanded && showActions) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { userExpanded = false }
+                        .padding(vertical = 7.dp)
+                        .testTag("code-collapse"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.berry_md_code_collapse),
+                        style = truncatedLabelStyle,
+                        color = tokens.hint,
+                    )
+                }
+            }
         if (collapsed) {
             // web: a fade from the code's own colour with a note on it
             // (`pt-10 pb-2 px-2` — the note 8px above the cut).
@@ -486,16 +580,39 @@ fun CodeBlock(
                         )
                         .padding(start = 8.dp, end = 8.dp, top = 40.dp, bottom = 8.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.code_truncated),
-                        style = truncatedLabelStyle,
-                        color = tokens.hint,
+                    val onTranscriptExpand = app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand.current
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .testTag("code-truncated")
-                            .clip(CircleShape)
-                            .background(tokens.chatUserChipBg)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
+                            .clip(RoundedCornerShape(6.dp))
+                            .then(
+                                if (showActions) {
+                                    Modifier.clickable {
+                                        onTranscriptExpand?.invoke()
+                                        userExpanded = true
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        if (showActions) {
+                            Icon(
+                                imageVector = HapiIcons.ChevronDown,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = tokens.hint,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.berry_md_code_expand, renderedLines),
+                            style = truncatedLabelStyle,
+                            color = tokens.hint,
+                        )
+                    }
                 }
             }
         }
@@ -530,46 +647,55 @@ private fun gutterWidth(style: TextStyle, digits: Int): Dp {
  * it per line (`WrappedCodeLine.start/end`) and the no-wrap branch draws it
  * whole — so the cut only decides where the colour stops.
  *
- * The slice is [highlightSliceEnd]: a pure function of the code and the two
- * caps, so the cache's key (which already carries the code's hash and length)
- * describes the spans it holds.
+ * State and cache keep spans for the exact [highlightSliceEnd] prefix. The
+ * visible [AnnotatedString] always uses the current body, including any uncolored
+ * suffix, even on the first composition of a new revision.
  */
 @Composable
 private fun highlightedCode(code: String, language: String?, textColor: Color): AnnotatedString {
     val end = remember(code) { highlightSliceEnd(code) }
-    val eligible = language != null &&
-        code.isNotBlank() &&
-        end > 0 &&
-        CodeHighlighter.knows(language)
+    val prefix = remember(code, end) { if (end == code.length) code else code.substring(0, end) }
     val text = textColor.toArgb()
     val dark = MaterialTheme.hapi.isDark
-    val key = HighlightKey(code.hashCode(), code.length, language?.lowercase(), dark, text)
-
-    val highlighted by produceState(
-        initialValue = HighlightCache.get(key)?.let { applyHighlights(code, end, it) } ?: AnnotatedString(code),
-        key1 = key,
-    ) {
-        // Producer restarts on key change: reset synchronously (cache or plain)
-        // so a recycled composable never shows spans from the previous code.
-        val cached = HighlightCache.get(key)
-        value = cached?.let { applyHighlights(code, end, it) } ?: AnnotatedString(code)
-        if (cached == null && eligible) {
-            // Only the slice is highlighted, off the main thread; the remainder is text.
-            val spans = withContext(Dispatchers.Default) {
-                CodeHighlighter.highlight(code.substring(0, end), language, CodeColors(dark, text))
-            }
-            HighlightCache.put(key, spans)
-            value = applyHighlights(code, end, spans)
-        }
+    val normalizedLanguage = language?.lowercase()
+    val hasCode = remember(prefix) { prefix.isNotBlank() }
+    if (normalizedLanguage == null || !hasCode || !CodeHighlighter.knows(normalizedLanguage)) {
+        return remember(code) { AnnotatedString(code) }
     }
-    return highlighted
+    val highlightKey = remember(prefix, normalizedLanguage, dark, text) { HighlightKey(prefix, normalizedLanguage, dark, text) }
+    val spans = key(highlightKey) {
+        val ready = remember(highlightKey) { HighlightCache.get(highlightKey) }
+        val resolved by produceState(ready) {
+            if (ready == null) {
+                value = codeHighlightPreparation.get(highlightKey)
+            }
+        }
+        resolved
+    }
+    return remember(code, end, spans) {
+        if (spans.isNullOrEmpty()) AnnotatedString(code) else applyHighlights(code, end, spans)
+    }
 }
 
 /** Counts the lines [code] lays out as: newlines plus one, an empty text being one line of nothing. */
-private fun countLines(code: String): Int {
+private fun countLines(code: String, endExclusive: Int = code.length): Int {
     var lines = 1
-    for (ch in code) if (ch == '\n') lines += 1
+    for (index in 0 until endExclusive) if (code[index] == '\n') lines += 1
     return lines
+}
+
+internal data class CodeBlockBody(val rendered: String, val lines: Int, val collapsed: Boolean)
+
+/** A collapsed card never counts or copies hidden lines. Copy/export still uses the original code. */
+internal fun codeBlockBody(code: String, canCollapse: Boolean, previewLines: Int): CodeBlockBody {
+    // One terminal newline closes its line and is not an extra gutter row.
+    val sourceEnd = if (code.endsWith('\n')) code.length - 1 else code.length
+    val collapsesBySize = canCollapse && code.length > COLLAPSE_CHAR_THRESHOLD
+    val lines = if (collapsesBySize) 0 else countLines(code, sourceEnd)
+    val collapsed = collapsesBySize || (canCollapse && lines > COLLAPSE_LINE_THRESHOLD)
+    val end = if (collapsed) collapsedPreviewEnd(code, sourceEnd, previewLines, COLLAPSE_PREVIEW_MAX_CHARS) else sourceEnd
+    val rendered = if (end == code.length) code else code.substring(0, end)
+    return CodeBlockBody(rendered, if (collapsed) countLines(rendered) else lines, collapsed)
 }
 
 /**
@@ -635,8 +761,8 @@ internal data class WrappedCodeLine(val number: Int, val start: Int, val end: In
  * [startLine]. A block's trailing newline already ended its last line
  * (`CodeBlock`'s `stripTrailingNewline`), so nothing here makes an extra one.
  */
-internal fun wrappedCodeLines(code: String, startLine: Int): List<WrappedCodeLine> {
-    val lines = ArrayList<WrappedCodeLine>(countLines(code))
+internal fun wrappedCodeLines(code: String, startLine: Int, lineCount: Int = countLines(code)): List<WrappedCodeLine> {
+    val lines = ArrayList<WrappedCodeLine>(lineCount)
     var start = 0
     var number = startLine
     for (index in code.indices) {
@@ -648,26 +774,44 @@ internal fun wrappedCodeLines(code: String, startLine: Int): List<WrappedCodeLin
     return lines
 }
 
+/** The highlighter emits only span styles. After the last span, don't intersect every span with each line. */
+internal fun codeStyleEnd(highlighted: AnnotatedString): Int = highlighted.spanStyles.maxOfOrNull { it.end } ?: 0
+
+@Composable
+private fun wrappedCodeLineText(
+    code: String,
+    highlighted: AnnotatedString,
+    line: WrappedCodeLine,
+    styleEnd: Int,
+): AnnotatedString = if (line.start >= styleEnd) {
+    // A delayed highlighting result must not invalidate the plain suffix.
+    remember(code, line) { plainCodeLine(code, line) }
+} else {
+    remember(highlighted, line) { highlighted.subSequence(line.start, line.end) }
+}
+
+internal fun plainCodeLine(code: String, line: WrappedCodeLine): AnnotatedString =
+    AnnotatedString(code.substring(line.start, line.end))
+
 /**
  * Truncates [code] to at most [maxLines] lines and [maxChars] characters for
  * collapsed preview rendering, so huge outputs never highlight or measure
  * thousands of off-screen lines.
  */
 internal fun truncateCollapsedPreview(code: String, maxLines: Int, maxChars: Int): String {
-    if (code.isEmpty()) return code
-    val charBound = minOf(code.length, maxChars)
-    var lines = 1
-    var end = charBound
-    for (i in 0 until charBound) {
-        if (code[i] == '\n') {
-            if (lines >= maxLines) {
-                end = i
-                break
-            }
-            lines += 1
-        }
-    }
+    val end = collapsedPreviewEnd(code, code.length, maxLines, maxChars)
     return if (end == code.length) code else code.substring(0, end)
+}
+
+private fun collapsedPreviewEnd(code: String, sourceEnd: Int, maxLines: Int, maxChars: Int): Int {
+    val bound = minOf(sourceEnd, maxChars).coerceAtLeast(0)
+    var lines = 1
+    for (index in 0 until bound) {
+        if (code[index] != '\n') continue
+        if (lines >= maxLines) return index
+        lines++
+    }
+    return bound
 }
 
 /**

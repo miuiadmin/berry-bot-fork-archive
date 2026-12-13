@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.settings
 
+import app.hapi.companion.CrashLogStore
 import app.hapi.data.update.AvailableUpdate
 import app.hapi.data.update.DownloadProgress
 import app.hapi.data.update.UpdateCheckResult
@@ -62,6 +63,9 @@ class UpdateCheckViewModel(
                 throw cancelled
             } catch (failure: UpdateFailureException) {
                 UpdateState(phase = UpdatePhase.FAILED, failure = failure.failure)
+            } catch (error: Exception) {
+                CrashLogStore.recordNonFatal("UpdateCheckViewModel.check", error)
+                UpdateState(phase = UpdatePhase.FAILED, failure = UpdateFailure.Offline)
             }
             mutableState.value = next
         }
@@ -101,6 +105,9 @@ class UpdateCheckViewModel(
             } catch (failure: UpdateFailureException) {
                 // The release stays named: a retry downloads it again, not re-asks GitHub.
                 UpdateState(phase = UpdatePhase.FAILED, update = update, failure = failure.failure)
+            } catch (error: Exception) {
+                CrashLogStore.recordNonFatal("UpdateCheckViewModel.download", error)
+                UpdateState(phase = UpdatePhase.FAILED, update = update, failure = UpdateFailure.Offline)
             }
             mutableState.value = next
         }
@@ -111,7 +118,15 @@ class UpdateCheckViewModel(
         val current = mutableState.value
         val apk = current.apk ?: return
         if (!current.canInstall) return
-        val trouble = when (install(apk)) {
+        val launch = try {
+            install(apk)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            CrashLogStore.recordNonFatal("UpdateCheckViewModel.install", error)
+            InstallLaunch.NoInstaller
+        }
+        val trouble = when (launch) {
             InstallLaunch.Started -> null
             InstallLaunch.UnknownSourcesBlocked -> InstallTrouble.UNKNOWN_SOURCES
             InstallLaunch.NoInstaller -> InstallTrouble.NO_INSTALLER

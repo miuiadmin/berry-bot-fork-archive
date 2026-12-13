@@ -3,6 +3,8 @@ package app.hapi.data.update
 import app.hapi.data.api.await
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -56,18 +58,20 @@ internal suspend fun OkHttpClient.get(request: Request): Response =
  * connection dropped halfway through the answer is [UpdateFailure.Offline],
  * not a truncated parse.
  */
-internal suspend fun OkHttpClient.fetchText(request: Request): String = get(request).use { response ->
-    val text = try {
-        response.body?.string().orEmpty()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: IOException) {
-        throw UpdateFailureException(UpdateFailure.Offline)
+internal suspend fun OkHttpClient.fetchText(request: Request): String = withContext(Dispatchers.IO) {
+    get(request).use { response ->
+        val text = try {
+            response.body?.string().orEmpty()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IOException) {
+            throw UpdateFailureException(UpdateFailure.Offline)
+        }
+        if (!response.isSuccessful) {
+            throw UpdateFailureException(
+                classifyHttpFailure(response.code, response.header(RATE_LIMIT_REMAINING), text),
+            )
+        }
+        text
     }
-    if (!response.isSuccessful) {
-        throw UpdateFailureException(
-            classifyHttpFailure(response.code, response.header(RATE_LIMIT_REMAINING), text),
-        )
-    }
-    text
 }

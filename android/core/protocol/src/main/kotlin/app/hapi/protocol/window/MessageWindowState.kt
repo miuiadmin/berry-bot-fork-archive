@@ -36,6 +36,14 @@ data class MessagePosition(val at: Long, val seq: Long) : Comparable<MessagePosi
         if (at != other.at) at.compareTo(other.at) else seq.compareTo(other.seq)
 }
 
+/** Local verdict used to coalesce a failed read with a matching connection notice. */
+sealed interface MessageReadFailure {
+    data object Timeout : MessageReadFailure
+    data object Transport : MessageReadFailure
+    data class Http(val status: Int) : MessageReadFailure
+    data object Other : MessageReadFailure
+}
+
 /** Outcome of one older-page load (`fetchOlderMessages` in the web). */
 sealed interface OlderLoadOutcome {
     data class Applied(
@@ -143,6 +151,8 @@ data class MessageWindowState(
      * load it is retrying had failed.
      */
     val loadFailed: Boolean = false,
+    /** Last tail failure's structured cause, retained until its retry settles. */
+    val tailFailure: MessageReadFailure? = null,
     val viewMode: MessageViewMode = MessageViewMode.Tail,
     /** Local presentation policy, never persisted or sent to the hub. */
     val historyRetentionLimit: Int = HISTORY_WINDOW_SIZE,

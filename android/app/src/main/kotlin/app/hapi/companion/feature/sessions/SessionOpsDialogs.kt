@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -54,6 +55,7 @@ import app.hapi.companion.ui.components.HapiDialogError
 import app.hapi.companion.ui.components.HapiTextField
 import app.hapi.companion.ui.components.FueCalloutCard
 import app.hapi.companion.ui.components.FueCalloutPositionProvider
+import app.hapi.companion.ui.components.FueCalloutShadowInset
 import app.hapi.companion.ui.components.FueCalloutTexts
 import app.hapi.companion.ui.components.FueDot
 import app.hapi.companion.ui.theme.HapiTheme
@@ -303,21 +305,27 @@ fun RenameSessionDialog(
                             // Portalled out of the dialog's field, as the web's callout is
                             // portalled to `document.body`: the field clips, the explainer
                             // must not be.
+                            val density = LocalDensity.current
+                            val shadowInsetPx = with(density) { FueCalloutShadowInset.roundToPx() }
                             Popup(
-                                popupPositionProvider = FueCalloutPositionProvider(),
+                                popupPositionProvider = remember(shadowInsetPx) {
+                                    FueCalloutPositionProvider(shadowInset = shadowInsetPx)
+                                },
                                 onDismissRequest = lockFue.acknowledge,
                                 properties = PopupProperties(focusable = false),
                             ) {
-                                FueCalloutCard(
-                                    texts = FueCalloutTexts(
-                                        title = stringResource(R.string.sessions_rename_title_lock_fue_title),
-                                        body = stringResource(R.string.sessions_rename_title_lock_fue_body),
-                                        dismissLabel = stringResource(R.string.fue_got_it),
-                                        closeLabel = stringResource(R.string.fue_close_aria_label),
-                                        onDismiss = lockFue.acknowledge,
-                                    ),
-                                    tag = "fue-callout-title-lock",
-                                )
+                                Box(Modifier.padding(FueCalloutShadowInset)) {
+                                    FueCalloutCard(
+                                        texts = FueCalloutTexts(
+                                            title = stringResource(R.string.sessions_rename_title_lock_fue_title),
+                                            body = stringResource(R.string.sessions_rename_title_lock_fue_body),
+                                            dismissLabel = stringResource(R.string.fue_got_it),
+                                            closeLabel = stringResource(R.string.fue_close_aria_label),
+                                            onDismiss = lockFue.acknowledge,
+                                        ),
+                                        tag = "fue-callout-title-lock",
+                                    )
+                                }
                             }
                         }
                     }

@@ -23,6 +23,14 @@ import kotlinx.coroutines.launch
  */
 data class SettingsHubState(val isOwner: Boolean)
 
+/** Logical section groups for the grouped settings hub cards. */
+enum class SettingsHubGroup(@StringRes val titleRes: Int) {
+    GENERAL(R.string.settings_hub_group_general),
+    APPEARANCE(R.string.settings_hub_group_appearance),
+    DEVICES(R.string.settings_hub_group_devices),
+    DATA(R.string.settings_hub_group_data),
+}
+
 /**
  * One settings-hub row: a category destination. Rows render in list order as
  * a title and a one-line summary (the web's `SettingsNav`; no icons);
@@ -46,6 +54,7 @@ class SettingsHubEntry(
      * static description.
      */
     val summary: ((SettingsHubSummaries) -> String?)? = null,
+    val group: SettingsHubGroup = SettingsHubGroup.GENERAL,
 )
 
 /**
@@ -184,6 +193,7 @@ object SettingsHubCatalog {
             titleRes = R.string.settings_category_general,
             descriptionRes = R.string.settings_category_general_summary,
             summary = { it.language },
+            group = SettingsHubGroup.GENERAL,
         ),
         // Namespace-scoped, not owner-only: every signed-in namespace manages
         // its own passkeys (web twin: Settings → Passkeys).
@@ -191,29 +201,34 @@ object SettingsHubCatalog {
             route = Routes.SETTINGS_PASSKEYS,
             titleRes = R.string.settings_passkeys,
             descriptionRes = R.string.settings_passkeys_summary,
+            group = SettingsHubGroup.GENERAL,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_DISPLAY,
             titleRes = R.string.settings_category_display,
             descriptionRes = R.string.settings_category_display_summary,
             summary = { it.display },
+            group = SettingsHubGroup.APPEARANCE,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_CHAT,
             titleRes = R.string.settings_category_chat,
             descriptionRes = R.string.settings_category_chat_summary,
             summary = { it.enterBehavior },
+            group = SettingsHubGroup.APPEARANCE,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_SHORTCUTS,
             titleRes = R.string.settings_shortcuts_title,
             descriptionRes = R.string.settings_shortcuts_summary,
+            group = SettingsHubGroup.APPEARANCE,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_VOICE,
             titleRes = R.string.settings_voice_title,
             descriptionRes = R.string.settings_voice_summary,
             summary = { it.voice },
+            group = SettingsHubGroup.APPEARANCE,
         ),
         // Web order: machines follow voice; the page is a top-level category.
         SettingsHubEntry(
@@ -221,6 +236,7 @@ object SettingsHubCatalog {
             titleRes = R.string.settings_machines,
             descriptionRes = R.string.settings_machines_summary,
             summary = { it.machines },
+            group = SettingsHubGroup.DEVICES,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_MODELS,
@@ -228,6 +244,7 @@ object SettingsHubCatalog {
             descriptionRes = R.string.settings_models_summary,
             isVisible = { state -> state.isOwner },
             summary = { it.models },
+            group = SettingsHubGroup.DEVICES,
         ),
         // Web order: storage before usage (`categories.ts`).
         SettingsHubEntry(
@@ -236,6 +253,7 @@ object SettingsHubCatalog {
             descriptionRes = R.string.settings_storage_summary,
             isVisible = { state -> state.isOwner },
             summary = { it.storage },
+            group = SettingsHubGroup.DATA,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_USAGE,
@@ -243,12 +261,14 @@ object SettingsHubCatalog {
             descriptionRes = R.string.settings_usage_summary,
             isVisible = { state -> state.isOwner },
             summary = { it.usage },
+            group = SettingsHubGroup.DATA,
         ),
         SettingsHubEntry(
             route = Routes.SETTINGS_ABOUT,
             titleRes = R.string.settings_section_about,
             descriptionRes = R.string.settings_category_about_summary,
             summary = { it.about },
+            group = SettingsHubGroup.DATA,
         ),
     )
 

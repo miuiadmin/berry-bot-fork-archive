@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.LocalChatInspection
+import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
 import app.hapi.companion.feature.chat.ToolCardPresentation
 import app.hapi.companion.feature.chat.TranscriptCardTarget
 import app.hapi.companion.feature.chat.toolCardPresentation
@@ -186,6 +187,7 @@ internal fun ToolGroupBlockView(
     val foldState = stringResource(
         if (expanded) R.string.chat_reasoning_state_expanded else R.string.chat_reasoning_state_collapsed,
     )
+    val onCardExpand = LocalOnTranscriptCardExpand.current
 
     ToolCardSurface(modifier) {
         Column {
@@ -193,7 +195,11 @@ internal fun ToolGroupBlockView(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button) { open = !open }
+                    .clickable(role = Role.Button) {
+                        val next = !open
+                        if (next) onCardExpand?.invoke()
+                        open = next
+                    }
                     .semantics { stateDescription = foldState }
                     .testTag("tool-group-header-${block.id}")
                     .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = if (badge == null) 12.dp else 8.dp),

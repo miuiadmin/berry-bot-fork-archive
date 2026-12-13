@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_hub_group_general">アカウントと一般</string>
+    <string name="settings_hub_group_appearance">外観と体験</string>
+    <string name="settings_hub_group_devices">デバイスとモデル</string>
+    <string name="settings_hub_group_data">データと概要</string>
+</resources>

@@ -48,7 +48,7 @@ import app.hapi.companion.feature.terminal.shouldResetModifiers
 
 /** Status dot colors mirror the web indicator (emerald / amber / red / hint). */
 private val AgentTerminalConnectedColor = Color(0xFF10B981)
-private val AgentTerminalConnectingColor = Color(0xFBBF24)
+private val AgentTerminalConnectingColor = Color(0xFFFBBF24)
 private val AgentTerminalErrorColor = Color(0xFFEF4444)
 
 /**
@@ -164,6 +164,8 @@ private fun AgentTerminalStrip(state: AgentTerminalUiState, onHide: () -> Unit) 
             AgentTerminalConnectedColor to stringResource(R.string.agent_terminal_status_connected)
         status == TerminalStatus.Connecting ->
             AgentTerminalConnectingColor to stringResource(R.string.agent_terminal_status_connecting)
+        status is TerminalStatus.Reconnecting ->
+            AgentTerminalConnectingColor to stringResource(R.string.berry_terminal_status_reconnecting)
         status is TerminalStatus.Error ->
             AgentTerminalErrorColor to stringResource(R.string.agent_terminal_status_error, status.message)
         else ->

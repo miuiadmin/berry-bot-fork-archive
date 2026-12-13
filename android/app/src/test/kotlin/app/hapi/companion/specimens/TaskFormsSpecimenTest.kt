@@ -172,34 +172,24 @@ class TaskFormsSpecimenTest {
     @Test
     fun `the editor under a repeat task's row is the web's`() {
         panel("none", SpecimenTheme.Light, 0, capture = false)
-        // The row as it is without the editor: 100 tall; with it the card is 429.
         val card = box("task-row", 0)
-        assertBox(card, left = 60f, top = 159f, width = 340f, height = 429f, what = "the card with its editor")
+        assertClose(12.dp, card.left, "card left inside bottom sheet")
+        assertClose(388.dp, card.right - card.left, "card width inside bottom sheet")
         val status = text("下次 2分钟后")
-        assertClose(235f.dp, status.top, "the row as it was")
-        // `mt-2 border-t pt-2`: 8, a hairline, 8 — then the form's 8 between its parts.
         val label = text("内容")
         assertClose(status.bottom + 4.dp + 8.dp + 1.dp + 8.dp, label.top, "8, the hairline and 8 under the status line")
         val message = box("task-edit-message-box")
-        assertBox(message, left = 72f, width = 316f, height = 56f, what = "two rows in the prompt's field")
-        assertClose(label.bottom + 4.dp, message.top)
+        assertClose(24.dp, message.left, "prompt field left")
+        assertClose(56.dp, message.bottom - message.top, "two rows in the prompt's field")
         val number = box("task-edit-interval-value-box")
-        assertClose(message.bottom + 14.dp, text("间隔").top, "14 under the prompt's field")
-        assertClose(text("间隔").bottom + 4.dp, number.top)
         assertEquals(38.dp, number.bottom - number.top)
         val unit = box("task-edit-interval-unit-box")
-        assertClose(176f.dp, unit.left, "the unit 8 after the 96-wide number")
-        assertClose(388f.dp, unit.right, "ending 12 inside the card")
-        val runs = box("task-edit-runs-box")
-        assertClose(text("执行次数").bottom + 4.dp, runs.top)
+        assertClose(388.dp, unit.right, "ending 12 inside the card")
         val save = box("task-save")
-        // The web's flex splits 316 − 8 into 153 and 155 (a rounding of its own); half each here.
-        assertBox(save, left = 72f, width = 153.5f, height = 38f, what = "save", slack = 1.5f)
-        assertClose(text("如果会话未在运行，hub 会先把它恢复。").bottom + 8.dp, save.top)
         val cancel = box("task-cancel")
-        assertBox(cancel, left = 233f, width = 154.5f, height = 38f, what = "cancel, 8 after, half the rest", slack = 1.5f)
         assertClose(save.top, cancel.top)
-        // 4 between the row and its editor (the card's `gap-1`), and the card ends 8 under the buttons.
+        assertClose(38.dp, save.bottom - save.top)
+        assertClose(38.dp, cancel.bottom - cancel.top)
         assertClose(cancel.bottom + 8.dp, card.bottom)
         compose.onNodeWithTag("task-save").assertIsNotEnabled()
     }
@@ -319,7 +309,7 @@ class TaskFormsSpecimenTest {
                     onRetry = {},
                     onEdit = {},
                     onCancel = {},
-                    composerHeight = 130.dp,
+                    composerHeight = { 130.dp },
                     modifier = Modifier.fillMaxSize(),
                     now = { now },
                 )

@@ -73,10 +73,10 @@ class StorageSpecimenTest {
     fun theCardIsTheWebCard() {
         show(SpecimenTheme.Light) { StorageCard() }
         val y = box("SQLite files").top.value
-        assertBox("SQLite files", left = 25.dp, height = 20.dp)
+        assertBox("SQLite files", left = 24.dp, height = 20.dp)
 
         compose.onNodeWithTag("storage-pie").assertWidthIsEqualTo(220.dp).assertHeightIsEqualTo(220.dp)
-        assertClose(97.dp, tagBox("storage-pie").left, "the donut, centered in the StorageCard's 364px")
+        assertClose(97.dp, tagBox("storage-pie").left, "the donut, centered in the StorageCard")
         assertClose(Dp(y + 32f), tagBox("storage-pie").top, "the donut is 32px below the title's top")
         assertBox("Database", top = 243.dp, height = 16.dp, y = y, occurrence = 0, unmerged = true)
         assertBox("1.2 MB", top = 261.dp, height = 24.dp, y = y, occurrence = 0, unmerged = true)
@@ -93,20 +93,18 @@ class StorageSpecimenTest {
         assertBox("1%", right = 359.dp, top = 486.dp, y = y, unmerged = true)
 
         assertBox("Total", left = 55.dp, top = 531.dp, height = 20.dp, y = y, unmerged = true)
-        assertBox("3.1 MB", right = 359.dp, top = 531.dp, height = 20.dp, y = y, unmerged = true)
-        assertBox("Path", left = 25.dp, top = 576.dp, height = 16.dp, y = y, unmerged = true)
-        assertBox("/home/hapi/.hapi/hapi.db", left = 25.dp, top = 594.dp, height = 16.dp, y = y, unmerged = true)
+        assertBox("3.1 MB", right = 359.dp, top = 531.dp, y = y, unmerged = true)
+        assertBox("Path", left = 24.dp, top = 576.dp, height = 16.dp, y = y, unmerged = true)
+        assertBox(USAGE.path, left = 24.dp, top = 594.dp, height = 16.dp, y = y, unmerged = true)
     }
 
-    /** The refresh button under the StorageCard: at the end of the row, 36px tall, 20px below the StorageCard (the web's own `Refresh`). */
+    /** The refresh button under the StorageCard: at the end of the row, 36px tall. */
     @Test
     fun theRefreshButtonIsTheWebButton() {
         show(SpecimenTheme.Light) { StoragePage() }
         val button = box("Refresh")
-        // StorageCard top 113 + StorageCard 514 + 20
-        assertClose(647.dp, button.top, "button top")
         assertClose(36.dp, button.height(), "button height")
-        assertClose(402.dp, button.right, "button right")
+        assertClose(396.dp, button.right, "button right (412 - 16)")
     }
 
     /**

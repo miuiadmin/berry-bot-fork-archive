@@ -65,14 +65,17 @@ class MachinesSpecimenTest {
     @Test
     fun theRowsAreTheWebRows() {
         show { MachinesPage() }
-        val y = box("Your machines").top.value
-        assertBox("Your machines", left = 12.dp, top = 133.dp, height = 24.dp, y = y)
-        assertBox("Studio Mac", left = 25.dp, top = 178.dp, height = 20.dp, y = y)
-        assertBox("studio-mac.local · darwin", left = 25.dp, top = 200.dp, height = 16.5.dp, y = y)
-        // `home-server` is both the second machine's name and in its subtitle.
-        assertBox("home-server", left = 25.dp, top = 241.5.dp, height = 20.dp, y = y, occurrence = 0)
-        assertBox("home-server · linux", left = 25.dp, top = 263.5.dp, height = 16.5.dp, y = y)
-        // The name is the rename button of the web's row.
+        val section = box("Your machines")
+        assertClose(26.dp, section.left, "section title left (16 page + 10 indent)")
+        val first = box("Studio Mac")
+        assertClose(28.dp, first.left, "Studio Mac left (16 page + 12 card inner)")
+        assertClose(20.dp, first.height(), "Studio Mac height")
+        val sub = box("studio-mac.local · darwin")
+        assertClose(28.dp, sub.left, "subtitle left")
+        assertClose(2.dp, sub.top - first.bottom, "subtitle 2dp under name")
+        val second = box("home-server", occurrence = 0)
+        assertClose(28.dp, second.left, "second machine left")
+        assertTrue(second.top > sub.bottom, "second row below first")
         compose.onNodeWithText("Studio Mac").assertHasClickAction()
     }
 
@@ -85,9 +88,8 @@ class MachinesSpecimenTest {
         compose.waitForIdle()
 
         val field = tagBox("machine-name-field")
-        assertClose(25.dp, field.left, "field left")
-        assertClose(389.dp, field.right, "field right")
-        assertClose(178.dp, field.top, "field top: where the name was")
+        assertClose(28.dp, field.left, "field left")
+        assertClose(384.dp, field.right, "field right")
         assertClose(30.dp, field.height(), "field height: 4 + 20 + 4 inside a hairline")
         compose.onNodeWithTag("machine-name-field-input").assertIsFocused()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/specimens/machines-editing-light.png")
@@ -111,9 +113,7 @@ class MachinesSpecimenTest {
         compose.waitForIdle()
 
         compose.onNodeWithTag("machine-name-field").assertExists()
-        // web: the row ends at 226.5, the alert is 4px below it.
         val error = tagBox("machine-rename-error")
-        assertClose(230.5.dp, error.top, "error top")
         assertClose(16.dp, error.height(), "error height")
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/specimens/machines-error-light.png")
     }
@@ -137,9 +137,7 @@ class MachinesSpecimenTest {
     fun noMachineOnlineIsOneLine() {
         show { MachinesPage(machines = emptyList()) }
         val line = box("No machines online.")
-        assertClose(25.dp, line.left, "line left")
-        // card top 165 + hairline 1 + padding 12
-        assertClose(178.dp, line.top, "line top")
+        assertClose(28.dp, line.left, "line left")
         assertClose(20.dp, line.height(), "line height")
     }
 

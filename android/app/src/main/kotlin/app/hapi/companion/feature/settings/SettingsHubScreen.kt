@@ -1,33 +1,72 @@
 package app.hapi.companion.feature.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.BuildConfig
 import app.hapi.companion.R
 import app.hapi.companion.Routes
 import app.hapi.companion.di.LocalAppGraph
+import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.theme.BerrySurfaceSpec
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.VoiceCatalogs
+import java.net.URI
 import java.time.ZoneId
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,6 +122,8 @@ fun SettingsHubScreen(
     LaunchedEffect(loader) { loader?.load() }
     val noQueries = remember { MutableStateFlow(SettingsHubQueryData()) }
     val queries by (loader?.data ?: noQueries).collectAsState()
+    val activeHubUrl = viewModel.hubUrl.takeIf { it.isNotBlank() }
+        ?: hubGraph?.session?.hubUrl?.takeIf { it.isNotBlank() }
     val live = settingsHubLiveData(voice, machines, queries.models, queries.storage, queries.usage)
     SettingsHubContent(
         entries = SettingsHubCatalog.visibleEntries(SettingsHubState(isOwner = isOwner)),
@@ -120,6 +161,7 @@ fun SettingsHubScreen(
                 )
             },
         ),
+        hubUrl = activeHubUrl,
     )
 }
 
@@ -133,13 +175,309 @@ internal fun SettingsHubContent(
     onOpenCategory: (String) -> Unit,
     onBack: () -> Unit,
     summaries: SettingsHubSummaries? = null,
+    hubUrl: String? = null,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val rows = settingsIndexRows(entries, selectedRoute = null, onOpenCategory = onOpenCategory, summaries = summaries)
-    Column(Modifier.fillMaxSize().background(tokens.bg).navigationBarsPadding()) {
-        SettingsHeader(title = stringResource(R.string.settings_title), onBack = onBack)
-        SettingsIndex(rows, Modifier.weight(1f))
+    val grouped = remember(entries) {
+        SettingsHubGroup.entries.mapNotNull { group ->
+            val items = entries.filter { it.group == group }
+            if (items.isEmpty()) null else group to items
+        }
     }
+    val heroTitle = remember(hubUrl) { extractHubHost(hubUrl) ?: "Berry-HAPI" }
+    val avatarInitial = remember(heroTitle) {
+        heroTitle.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "B"
+    }
+    val versionBadge = remember { "v${BuildConfig.VERSION_NAME.substringBefore('-')}" }
+    val heroSubtitle = hubUrl?.trim()?.takeIf { it.isNotEmpty() }
+        ?: stringResource(R.string.settings_hub_description)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BerrySurfaceSpec.groupedCanvas(tokens))
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+                )
+                .testTag("settings-header")
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsFloatingBackButton(onBack = onBack)
+            Text(
+                text = stringResource(R.string.settings_title),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() },
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+        ) {
+            Spacer(Modifier.height(6.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                grouped.forEach { (group, groupEntries) ->
+                    SettingsHubGroupSection(
+                        title = stringResource(group.titleRes),
+                        entries = groupEntries,
+                        summaries = summaries,
+                        onOpenCategory = onOpenCategory,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubHero(
+    avatarInitial: String,
+    title: String,
+    versionBadge: String,
+    subtitle: String,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(76.dp)
+                .clip(CircleShape)
+                .background(BerrySurfaceSpec.avatarFill(tokens))
+                .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = avatarInitial,
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 28.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.fg,
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            modifier = Modifier.padding(horizontal = 12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = tokens.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .semantics { heading() },
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BerrySurfaceSpec.badgeFill(tokens))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = versionBadge,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = tokens.hint,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            ),
+            color = tokens.hint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsHubGroupSection(
+    title: String,
+    entries: List<SettingsHubEntry>,
+    summaries: SettingsHubSummaries?,
+    onOpenCategory: (String) -> Unit,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    val shape = BerrySurfaceSpec.CardShape
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = tokens.hint,
+            modifier = Modifier.padding(start = 10.dp, bottom = 8.dp),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(tokens.dialogBg)
+                .border(0.5.dp, BerrySurfaceSpec.whisperRim(tokens), shape),
+        ) {
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) {
+                    app.hapi.companion.ui.theme.BerryInsetDivider(hasLeadingIcon = true)
+                }
+                val resolvedSummary = summaries?.let { s -> entry.summary?.invoke(s) }
+                    ?: entry.descriptionRes?.let { stringResource(it) }
+                app.hapi.companion.ui.theme.BerryGroupedRow(
+                    icon = settingsCategoryIcon(entry.route),
+                    label = stringResource(entry.titleRes),
+                    value = resolvedSummary,
+                    showChevron = true,
+                    onClick = { onOpenCategory(entry.route) },
+                    modifier = Modifier.testTag("settings-category:${entry.route}"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubGroupRow(
+    icon: ImageVector,
+    label: String,
+    summary: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tokens.fg,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = tokens.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(12.dp))
+        if (summary != null) {
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                ),
+                color = tokens.hint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = HapiIcons.Chevron,
+            contentDescription = null,
+            tint = tokens.hint,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+private fun extractHubHost(hubUrl: String?): String? {
+    val raw = hubUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val host = runCatching { URI(raw).host }.getOrNull()?.takeIf { it.isNotBlank() }
+    if (host != null) return host
+    return raw
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .substringBefore('/')
+        .substringBefore(':')
+        .takeIf { it.isNotBlank() }
+}
+
+private fun settingsCategoryIcon(route: String): ImageVector = when (route) {
+    Routes.SETTINGS_GENERAL -> HapiIcons.Settings
+    Routes.SETTINGS_PASSKEYS -> Icons.Outlined.Lock
+    Routes.SETTINGS_DISPLAY -> HapiIcons.ToolEye
+    Routes.SETTINGS_CHAT -> HapiIcons.Message
+    Routes.SETTINGS_SHORTCUTS -> HapiIcons.ToolCode
+    Routes.SETTINGS_VOICE -> HapiIcons.VoiceAssistant
+    Routes.SETTINGS_MACHINES -> HapiIcons.ToolTerminal
+    Routes.SETTINGS_MODELS -> HapiIcons.ToolSparkles
+    Routes.SETTINGS_STORAGE -> HapiIcons.Archive
+    Routes.SETTINGS_USAGE -> HapiIcons.Gauge
+    Routes.SETTINGS_ABOUT -> HapiIcons.Info
+    else -> HapiIcons.Settings
 }
 
 internal fun isWideSettings(widthDp: Int): Boolean = widthDp >= 1024
@@ -160,7 +498,7 @@ internal fun SettingsWideLayout(
     content: @Composable () -> Unit,
 ) {
     val tokens = MaterialTheme.hapiTokens
-    Column(Modifier.fillMaxSize().background(tokens.bg).navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(BerrySurfaceSpec.groupedCanvas(tokens)).navigationBarsPadding()) {
         SettingsHeader(stringResource(R.string.settings_title), onBack)
         Row(Modifier.weight(1f)) {
             SettingsIndex(
@@ -168,7 +506,7 @@ internal fun SettingsWideLayout(
                 entries = settingsIndexRows(entries, selectedRoute, onOpenCategory, summaries = null),
                 modifier = Modifier.width(224.dp).fillMaxHeight().testTag("settings-wide-categories").selectableGroup(),
             )
-            Box(Modifier.width(1.dp).fillMaxHeight().background(tokens.divider))
+            Box(Modifier.width(0.5.dp).fillMaxHeight().background(BerrySurfaceSpec.insetDivider(tokens)))
             Box(Modifier.weight(1f).fillMaxHeight().testTag("settings-wide-detail")) {
                 CompositionLocalProvider(LocalWideSettings provides true) { content() }
             }

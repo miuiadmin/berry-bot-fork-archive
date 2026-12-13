@@ -3,17 +3,24 @@ package app.hapi.companion.ui.components
 import android.animation.ValueAnimator
 import android.content.Context
 import android.database.ContentObserver
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.InfiniteRepeatableSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -34,8 +41,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 
 /**
@@ -56,6 +65,51 @@ internal object HapiMotion {
     val PageEasing: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
     const val PAGE_DURATION_MS = 320
 
+    /** Material 3 Expressive fast spatial spring (tactile press, switch travel, small controls). */
+    fun <T> expressiveSpatialFast(
+        reduced: Boolean = false,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> =
+        if (reduced) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = 0.6f,
+                stiffness = 800f,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    /** Material 3 Expressive default spatial spring (containers, toast settle-back, predictive pop scale). */
+    fun <T> expressiveSpatialDefault(
+        reduced: Boolean = false,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> =
+        if (reduced) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = 0.8f,
+                stiffness = 380f,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    /** Material 3 Expressive default effects spring (critically damped, zero overshoot for alpha/color). */
+    fun <T> expressiveEffectsDefault(
+        reduced: Boolean = false,
+        visibilityThreshold: T? = null,
+    ): FiniteAnimationSpec<T> =
+        if (reduced) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 1600f,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
     /** The push/pop slide; [reduced] makes the page arrive and leave in one frame. */
     fun pageOffsetSpec(reduced: Boolean = false): FiniteAnimationSpec<IntOffset> =
         if (reduced) snap() else tween(PAGE_DURATION_MS, easing = PageEasing)
@@ -68,12 +122,12 @@ internal object HapiMotion {
     fun pushExit(reduced: Boolean = false): ExitTransition =
         if (reduced) ExitTransition.None else slideOutHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
 
-    /** Pop: returning page glides back from one-third left; no opacity fade. */
-    fun popEnter(reduced: Boolean = false): EnterTransition =
+    /** Pop: returning page glides back from one-third left; pure iOS slide, no scale or fade. */
+    fun popEnter(reduced: Boolean = false, predictiveBack: Boolean = false): EnterTransition =
         if (reduced) EnterTransition.None else slideInHorizontally(pageOffsetSpec()) { width -> -(width / 3) }
 
-    /** Pop: dismissed page slides off to the right; no opacity fade. */
-    fun popExit(reduced: Boolean = false): ExitTransition =
+    /** Pop: dismissed page slides off to the right; pure iOS slide, no scale or fade. */
+    fun popExit(reduced: Boolean = false, predictiveBack: Boolean = false): ExitTransition =
         if (reduced) ExitTransition.None else slideOutHorizontally(pageOffsetSpec()) { width -> width }
 
     /** Brisk iOS-style scale spring for dialogs and anchored menus (no fade); instant when [reduced]. */
@@ -233,24 +287,111 @@ internal fun DisableDialogWindowAnimation() {
     }
 }
 
+internal const val DIALOG_BLUR_RADIUS_DP = 18
+internal const val DIALOG_BLUR_DIM_AMOUNT = 0f
+internal const val DIALOG_FALLBACK_DIM_AMOUNT = 0f
+
 /**
- * The web's dialog overlay is `bg-black/50`; the platform's dialog window dims
- * what is behind it at 60%. Brings the dim to the web's half (2026-12-05, measured
- * against the web's shots: 127 over white there, 102 here). No-op under Robolectric
- * where no dialog window exists.
+ * Configures the **Berry Design** modal dialog backdrop:
+ * - Never darkens the screen (`FLAG_DIM_BEHIND` always cleared, `dimAmount = 0f`).
+ * - Extends the dialog window edge-to-edge behind system bars and disables
+ *   Android's automatic navigation/status bar contrast scrim so cross-window
+ *   blur (`FLAG_BLUR_BEHIND`, 18dp on API 31+ when supported) softens complex
+ *   backgrounds uniformly from top to bottom with zero horizontal layering seam.
+ *
+ * Fully guarded with [runCatching] so Robolectric and quirky OEM window
+ * managers never throw.
  */
 @Composable
 internal fun WebDialogScrim() {
     val view = LocalView.current
+    val density = LocalDensity.current
+    val blurRadiusPx = remember(density) { with(density) { DIALOG_BLUR_RADIUS_DP.dp.roundToPx() } }
     SideEffect {
-        (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0.5f)
+        applyWebDialogScrim(view, blurRadiusPx)
+    }
+}
+
+internal fun applyWebDialogScrim(view: View, blurRadiusPx: Int) {
+    runCatching {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return
+        configureEdgeToEdgeDialogWindow(window)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            applyWebDialogScrimApi31(window, view.context, blurRadiusPx)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
+        }
+    }
+}
+
+private fun configureEdgeToEdgeDialogWindow(window: Window) {
+    runCatching {
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            if (attrs != null) {
+                attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+internal fun applyWebDialogScrimApi31(window: Window, context: Context, blurRadiusPx: Int) {
+    runCatching {
+        val windowManager = window.windowManager
+            ?: context.getSystemService(WindowManager::class.java)
+        val blurEnabled = windowManager?.isCrossWindowBlurEnabled == true
+        applyWindowScrimConfig(window, blurRadiusPx, blurEnabled)
+    }.onFailure {
+        runCatching {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+internal fun applyWindowScrimConfig(
+    window: Window,
+    blurRadiusPx: Int,
+    crossWindowBlurEnabled: Boolean,
+) {
+    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    if (crossWindowBlurEnabled && blurRadiusPx > 0) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        val attrs = window.attributes
+        if (attrs != null) {
+            attrs.blurBehindRadius = blurRadiusPx
+            window.attributes = attrs
+        }
+        window.setDimAmount(DIALOG_BLUR_DIM_AMOUNT)
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        val attrs = window.attributes
+        if (attrs != null) {
+            attrs.blurBehindRadius = 0
+            window.attributes = attrs
+        }
+        window.setDimAmount(DIALOG_FALLBACK_DIM_AMOUNT)
     }
 }
 
 /**
- * Springs a dialog or popup from [initialScale] to `1f` on first composition,
- * with full opacity throughout (no fade). Under reduced motion the popup is
- * simply at its full size from the first frame.
+ * Springs a dialog or popup from [initialScale] to `1f` on first composition.
+ * Under reduced motion the popup is simply at its full size from the first frame.
  */
 @Composable
 internal fun rememberIosPopupScale(initialScale: Float = 0.92f): Float {
@@ -264,4 +405,45 @@ internal fun rememberIosPopupScale(initialScale: Float = 0.92f): Float {
         label = "ios-popup-scale",
     )
     return scale
+}
+
+internal data class IosPopupMotion(
+    val scale: Float,
+    val translationYPx: Float,
+    val alpha: Float,
+)
+
+/**
+ * Smooth iOS-style floating overlay entrance: vertical slide from the anchor
+ * edge ([initialOffsetY] → `0.dp`) paired with a gentle spring scale and fast
+ * opacity settle so popups glide in organically instead of snapping.
+ */
+@Composable
+internal fun rememberIosPopupMotion(
+    initialScale: Float = 0.93f,
+    initialOffsetY: androidx.compose.ui.unit.Dp = (-14).dp,
+): IosPopupMotion {
+    val reduced = rememberReducedMotion()
+    if (reduced) return IosPopupMotion(scale = 1f, translationYPx = 0f, alpha = 1f)
+    val density = LocalDensity.current
+    val startOffsetPx = remember(density, initialOffsetY) { with(density) { initialOffsetY.toPx() } }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val springSpec = app.hapi.companion.ui.theme.BerrySurfaceSpec.iosOverlaySpring<Float>()
+    val scale by animateFloatAsState(
+        targetValue = if (shown) 1f else initialScale,
+        animationSpec = springSpec,
+        label = "ios-popup-motion-scale",
+    )
+    val translationYPx by animateFloatAsState(
+        targetValue = if (shown) 0f else startOffsetPx,
+        animationSpec = springSpec,
+        label = "ios-popup-motion-y",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "ios-popup-motion-alpha",
+    )
+    return IosPopupMotion(scale = scale, translationYPx = translationYPx, alpha = alpha)
 }

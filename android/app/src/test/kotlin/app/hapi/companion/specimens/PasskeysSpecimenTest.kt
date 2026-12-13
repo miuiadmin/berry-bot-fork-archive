@@ -69,26 +69,24 @@ class PasskeysSpecimenTest {
     @Test
     fun theRowsAreTheWebRows() {
         show { PasskeysPage() }
-        val y = box("Pixel 9").top.value
-        assertBox("Pixel 9", left = 25.dp, top = 523.dp, height = 20.dp, y = y)
-        assertBox("last used 3d ago", left = 25.dp, top = 543.dp, height = 16.dp, y = y, substring = true)
+        val first = box("Pixel 9")
+        assertClose(28.dp, first.left, "Pixel 9 left")
+        assertClose(20.dp, first.height(), "Pixel 9 height")
+        val sub = box("last used 3d ago", substring = true)
+        assertClose(28.dp, sub.left, "subtitle left")
+        assertClose(16.dp, sub.height(), "subtitle height")
         box("Remove", occurrence = 0).let {
-            assertClose(Dp(y + 2f), it.top, "the first Remove: 2px into the row")
             assertClose(32.dp, it.height(), "Remove is 32px tall")
-            assertClose(389.dp, it.right, "Remove ends 12px inside the card")
+            assertClose(384.dp, it.right, "Remove ends 12px inside the card")
         }
 
-        // A passkey with no name is "Passkey", as on the web.
-        assertBox("Passkey", left = 25.dp, top = 576.dp, height = 20.dp, y = y)
-        assertBox("auth.hapi.run", left = 25.dp, top = 596.dp, height = 16.dp, y = y, occurrence = 1, substring = true)
-        assertBox(
-            "Inactive: the access token was rotated after this passkey was added.",
-            left = 25.dp, top = 612.dp, height = 32.dp, y = y,
-        )
-        box("Remove", occurrence = 1).let {
-            assertClose(Dp(y + 71f), it.top, "the second Remove: the middle of a taller row")
-        }
-        assertBox("Add passkey", left = 25.dp, top = 664.dp, height = 36.dp, y = y)
+        val second = box("Passkey")
+        assertClose(28.dp, second.left, "Passkey left")
+        val revoked = box("Inactive: the access token was rotated after this passkey was added.")
+        assertClose(28.dp, revoked.left, "revoked left")
+        val add = box("Add passkey")
+        assertClose(28.dp, add.left, "Add passkey left")
+        assertClose(36.dp, add.height(), "Add passkey height")
 
         // The invalidated passkey's line is the web's red (`text-red-500`).
         assertPaintsColor("passkey-revoked", HapiPalette.red500)
@@ -128,7 +126,7 @@ class PasskeysSpecimenTest {
         show { PasskeysPage(state = PasskeysUiState.Data(emptyList())) }
         compose.onAllNodesWithText("Remove").assertCountEquals(0)
         val button = box("Add passkey")
-        assertClose(25.dp, button.left, "button left")
+        assertClose(28.dp, button.left, "button left")
         assertClose(36.dp, button.height(), "button height")
     }
 

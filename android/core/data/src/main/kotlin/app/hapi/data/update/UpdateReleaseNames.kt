@@ -4,7 +4,7 @@ package app.hapi.data.update
  * The naming rules of the distribution release feed — the only thing that ties
  * a GitHub release to "is this newer than the build I am running".
  *
- * The fork publishes into `miuiadmin/berry-hapi-android` with tags shaped
+ * The fork publishes into `miuiadmin/berry-bot` with tags shaped
  * `v0.0.1-v29.268-stack` and assets shaped
  * `berry-hapi-android-0.0.1-v29.268-stack-3284.apk`: the trailing integer of an
  * asset's file name *is* the APK's `versionCode`, which is what makes an
@@ -72,7 +72,7 @@ internal fun LatestRelease.checksumsAsset(): ReleaseAsset? =
     assets.firstOrNull { it.name.trim().equals(CHECKSUMS_ASSET_NAME, ignoreCase = true) }
 
 /** `2147483647` is the largest `Int`; a tail longer than this cannot be one. */
-private const val MAX_VERSION_CODE_DIGITS = 9
+private const val MAX_VERSION_CODE_DIGITS = 10
 
 /** Long enough for any real asset name, short enough to refuse a padded one. */
 private const val MAX_ASSET_NAME_LENGTH = 200

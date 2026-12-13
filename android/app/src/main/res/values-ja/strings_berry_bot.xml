@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_bot_new_short">新規</string>
+    <string name="berry_bot_archiving">アーカイブ中…</string>
+    <string name="berry_bot_row_stats">進行中 %1$d · Workers %2$d</string>
+    <string name="berry_bot_row_more_actions">ボット操作</string>
+    <string name="berry_bot_view_error">エラー詳細を表示</string>
+    <string name="berry_bot_error_detail_title">%1$s のエラー</string>
+    <string name="berry_bot_bar_working">進行中 %1$d</string>
+    <string name="berry_bot_bar_workers">Workers %1$d</string>
+    <string name="berry_bot_edit_purpose">目的を編集</string>
+    <string name="berry_bot_add_purpose">目的を追加</string>
+    <string name="berry_bot_purpose_save">保存</string>
+    <string name="berry_bot_purpose_saving">保存中…</string>
+    <string name="berry_bot_purpose_save_failed">目的を更新できませんでした。</string>
+    <string name="berry_bot_config_title">ボット設定</string>
+    <string name="berry_bot_config_agent">エージェント</string>
+    <string name="berry_bot_config_model">モデル</string>
+    <string name="berry_bot_config_model_default">デフォルト</string>
+    <string name="berry_bot_config_permission">権限モード</string>
+    <string name="berry_bot_config_machine">マシン</string>
+    <string name="berry_bot_config_machine_online">オンライン</string>
+    <string name="berry_bot_config_home_dir">ホームフォルダ</string>
+    <string name="berry_bot_copy_home_dir">ホームフォルダをコピー</string>
+    <string name="berry_bot_copied">コピーしました</string>
+    <string name="berry_bot_paused_banner_title">ボットは一時停止中です</string>
+    <string name="berry_bot_resume_now">再開</string>
+    <string name="berry_bot_pull_refresh">下に引いて更新</string>
+    <string name="berry_bot_pull_release">離して更新</string>
+    <string name="berry_bot_empty_needs_you_desc">承認リクエストやボットからの質問がここに表示されます。</string>
+    <string name="berry_bot_empty_in_progress_desc">項目を追加して作業を追跡するか、ボットにタスクを任せましょう。</string>
+    <string name="berry_bot_empty_done_desc">完了またはキャンセルされた項目が履歴としてここに表示されます。</string>
+    <string name="berry_bot_char_count">%1$d/%2$d</string>
+</resources>

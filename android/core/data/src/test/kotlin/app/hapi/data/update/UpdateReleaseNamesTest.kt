@@ -43,6 +43,25 @@ class UpdateReleaseNamesTest {
     }
 
     @Test
+    fun `ten-digit epoch-second asset names and Int MAX_VALUE parse cleanly`() {
+        assertEquals(1797065597, apkVersionCode("berry-hapi-android-0.0.5-v29.270-stack-1797065597.apk"))
+        assertEquals(Int.MAX_VALUE, apkVersionCode("berry-hapi-android-0.0.5-v29.270-stack-2147483647.apk"))
+    }
+
+    @Test
+    fun `ten-digit epoch-second version codes compare monotonically`() {
+        assertEquals(true, isNewerVersion(candidate = 1797065600, current = 1797065597))
+        assertEquals(false, isNewerVersion(candidate = 1797065597, current = 1797065597))
+        assertEquals(false, isNewerVersion(candidate = 1797065500, current = 1797065597))
+    }
+
+    @Test
+    fun `ten-digit codes exceeding Int MAX_VALUE are rejected`() {
+        assertNull(apkVersionCode("berry-hapi-android-0.0.5-v29.270-stack-2147483648.apk"))
+        assertNull(apkVersionCode("berry-hapi-android-0.0.5-v29.270-stack-9999999999.apk"))
+    }
+
+    @Test
     fun `hostile asset names yield no version code at all`() {
         val hostile = listOf(
             // No trailing code.

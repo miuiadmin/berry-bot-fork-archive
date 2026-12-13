@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_hub_group_general">Account &amp; General</string>
+    <string name="settings_hub_group_appearance">Appearance &amp; Experience</string>
+    <string name="settings_hub_group_devices">Devices &amp; Models</string>
+    <string name="settings_hub_group_data">Data &amp; About</string>
+</resources>

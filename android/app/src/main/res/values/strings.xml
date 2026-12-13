@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">HAPI</string>
+    <string name="app_name">Berry-HAPI</string>
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">Copy</string>
@@ -973,6 +973,7 @@
     <string name="chat_send_error_fallback" formatted="false">Couldn\'t send your message. Edit and try again.</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">Ready for input</string>
+    <string name="toast_reply_title">Reply in %1$s</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s is waiting in %2$s</string>
     <!-- web `toast.scheduledNotSent.title` -->
@@ -1189,6 +1190,7 @@
     <string name="chat_open_trace_none">No open trace recorded for this session yet.</string>
     <string name="chat_open_trace_cached">Cached</string>
     <string name="chat_open_trace_loading">Loading initial messages…</string>
+    <string name="chat_open_trace_first_draw">First message draw: %1$s</string>
     <string name="chat_open_trace_summary">First %1$s · Settled %2$s · Reqs: %3$d · Rows: %4$d</string>
     <string name="chat_open_trace_col_request">Request</string>
     <string name="chat_open_trace_col_start">Start</string>
@@ -1257,7 +1259,7 @@
     <string name="pending_row_parked">Stopped. Not sent yet</string>
     <string name="pending_action_send_parked">Send</string>
     <string name="pending_action_resume_and_send">Resume and send</string>
-    <string name="send_status_sending">Sending…</string>
+    <string name="send_status_sending">Sending</string>
     <string name="send_status_failed">Not sent</string>
     <string name="send_action_retry">Retry</string>
     <string name="send_action_cancel_sending">Cancel sending</string>

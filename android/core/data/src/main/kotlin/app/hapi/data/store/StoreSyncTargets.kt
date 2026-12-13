@@ -1,5 +1,6 @@
 package app.hapi.data.store
 
+import app.hapi.data.sse.EngineEvent
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.sse.SyncTargets
 import app.hapi.protocol.wire.SyncEvent
@@ -59,6 +60,8 @@ class StoreSyncTargets(
      */
     private val agyCatalogs: AgyCatalogAnnouncements? = null,
     internal val resyncQueue: GapResyncQueue = GapResyncQueue(scope),
+    private val onGlobalMessageReceived: (SyncEvent.MessageReceived) -> Unit = {},
+    private val onGlobalResume: (EngineEvent.Resume) -> Unit = {},
 ) : SyncTargets {
 
     private data class WindowDelivery(val scope: SseSubscriptionKey, val event: SyncEvent, val eventId: String? = null)
@@ -170,6 +173,7 @@ class StoreSyncTargets(
 
             is SyncEvent.MessageReceived -> {
                 if (event.message.scheduledAt != null) sessions.scheduleRefresh()
+                onGlobalMessageReceived(event)
             }
 
             else -> Unit
@@ -178,6 +182,10 @@ class StoreSyncTargets(
 
     override fun onToast(event: SyncEvent.Toast) {
         onToastEvent(event)
+    }
+
+    override fun onToast(scope: SseSubscriptionKey, event: SyncEvent.Toast) {
+        if (scope == SseSubscriptionKey.Global) onToast(event)
     }
 
     /**
@@ -192,6 +200,11 @@ class StoreSyncTargets(
 
     override fun onHandshake(scope: SseSubscriptionKey, subscriptionId: String?) {
         onHandshakeEvent(scope, subscriptionId)
+    }
+
+    override fun onHandshake(scope: SseSubscriptionKey, subscriptionId: String?, resume: EngineEvent.Resume) {
+        onHandshake(scope, subscriptionId)
+        if (scope == SseSubscriptionKey.Global) onGlobalResume(resume)
     }
 
     override fun onBotsChanged(scope: SseSubscriptionKey, event: SyncEvent.BotsChanged) {

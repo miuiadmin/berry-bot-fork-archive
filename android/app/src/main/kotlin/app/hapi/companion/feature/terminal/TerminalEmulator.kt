@@ -133,6 +133,23 @@ class TerminalEmulator(
     }
 
     /**
+     * User-requested local clear screen: wipes scrollback and main screen rows
+     * without disturbing an active alternate-screen TUI (which redraws on Ctrl+L).
+     */
+    fun clearForUser() {
+        synchronized(lock) {
+            if (!altScreenActive) {
+                mainBuffer.scrollback.clear()
+                for (row in 0 until rows) mainBuffer.lineAt(row).clear()
+                cursorX = 0
+                cursorY = 0
+                wrapPending = false
+                revisionField++
+            }
+        }
+    }
+
+    /**
      * Resize with line-preserving reflow of the main buffer: wrapped lines are
      * un-joined (via their [TerminalLine.isWrapped] flags) and re-wrapped at
      * the new width, exactly like xterm.js's reflow. The alternate screen has
@@ -394,16 +411,24 @@ class TerminalEmulator(
      */
     private fun repairGlyphsLocked(line: TerminalLine) {
         val cells = line.cells
+        var mutated = false
         for (index in cells.indices) {
             val cell = cells[index]
             if (cell.codePoint == CONTINUATION_CODE_POINT) {
                 val lead = if (index > 0) cells[index - 1] else null
-                if (lead == null || TerminalCharWidth.of(lead.codePoint) < 2) cells[index] = TerminalCell.BLANK
+                if (lead == null || TerminalCharWidth.of(lead.codePoint) < 2) {
+                    cells[index] = TerminalCell.BLANK
+                    mutated = true
+                }
             } else if (TerminalCharWidth.of(cell.codePoint) > 1) {
                 val half = if (index + 1 < cells.size) cells[index + 1] else null
-                if (half == null || half.codePoint != CONTINUATION_CODE_POINT) cells[index] = TerminalCell.BLANK
+                if (half == null || half.codePoint != CONTINUATION_CODE_POINT) {
+                    cells[index] = TerminalCell.BLANK
+                    mutated = true
+                }
             }
         }
+        if (mutated) line.markDirty()
     }
 
     /**
@@ -595,9 +620,7 @@ class TerminalEmulator(
                 val line = activeBuffer.lineAt(cursorY)
                 val count = param(0, 1)
                 val from = cursorX.coerceAtMost(line.cellCount)
-                val cells = line.cells
-                val end = (from + count).coerceAtMost(cells.size)
-                repeat(end - from) { cells.removeAt(from) }
+                line.deleteCells(from, count)
                 // A shift can separate a wide glyph from its right half: the
                 // orphaned half becomes a blank column of its own.
                 repairGlyphsLocked(line)
@@ -609,7 +632,7 @@ class TerminalEmulator(
                 // Clamp to the remaining width: an unclamped 16-bit param on
                 // a narrow line would materialise ~65k blank cells.
                 val blanks = count.coerceAtMost(cols - from).coerceAtLeast(0)
-                repeat(blanks) { line.cells.add(from, TerminalCell.BLANK) }
+                line.insertBlanks(from, blanks)
                 // Inserting between a wide glyph's halves removes the glyph.
                 repairGlyphsLocked(line)
             }
@@ -1009,9 +1032,11 @@ class TerminalEmulator(
     // ----------------------------------------------------------- snapshot --
 
     private fun buildSnapshotLocked(): TerminalSnapshot {
-        val lines = ArrayList<TerminalSnapshotLine>(mainBuffer.scrollbackCount + rows)
         if (altScreenActive) {
-            for (row in 0 until rows) lines.add(buildLineRuns(altBuffer.lineAt(row)))
+            val lines = ArrayList<TerminalSnapshotLine>(rows)
+            for (row in 0 until rows) {
+                lines.add(snapshotLineLocked(altBuffer.lineAt(row), markCursor = row == cursorY))
+            }
             return TerminalSnapshot(
                 cols = cols,
                 rows = rows,
@@ -1022,12 +1047,13 @@ class TerminalEmulator(
                 lines = lines,
             )
         }
-        mainBuffer.scrollback.forEach { lines.add(buildLineRuns(it)) }
+        val lines = ArrayList<TerminalSnapshotLine>(mainBuffer.scrollbackCount + rows)
+        mainBuffer.scrollback.forEach { lines.add(snapshotLineLocked(it, markCursor = false)) }
         val cursorAbsolute = mainBuffer.scrollbackCount + cursorY
         for (row in 0 until rows) {
             val line = mainBuffer.lineAt(row)
             val absolute = mainBuffer.scrollbackCount + row
-            lines.add(buildLineRuns(line, markCursor = absolute == cursorAbsolute))
+            lines.add(snapshotLineLocked(line, markCursor = absolute == cursorAbsolute))
         }
         return TerminalSnapshot(
             cols = cols,
@@ -1038,6 +1064,25 @@ class TerminalEmulator(
             cursorVisible = cursorVisible,
             lines = lines,
         )
+    }
+
+    /**
+     * Returns a cached [TerminalSnapshotLine] when [line] has not mutated since its last
+     * non-cursor render ([TerminalLine.version]); cursor rows always compute fresh runs so
+     * cursor movement never pollutes the cached non-cursor line.
+     */
+    private fun snapshotLineLocked(line: TerminalLine, markCursor: Boolean): TerminalSnapshotLine {
+        if (!markCursor) {
+            val cached = line.cachedSnapshotLine
+            if (cached != null && line.cachedSnapshotVersion == line.version) {
+                return cached
+            }
+            val built = buildLineRuns(line, markCursor = false)
+            line.cachedSnapshotLine = built
+            line.cachedSnapshotVersion = line.version
+            return built
+        }
+        return buildLineRuns(line, markCursor = true)
     }
 
     private fun buildLineRuns(line: TerminalLine, markCursor: Boolean = false): TerminalSnapshotLine {

@@ -273,13 +273,59 @@ class BotLedgerStateTest {
         assertNull(vm.state.value.actionError)
     }
 
+    @Test
+    fun `updatePurpose trims input updates bot state and prevents stale GET overwrite`() = runTest {
+        val gateway = Gateway()
+        val vm = BotLedgerViewModel(bot.id, gateway, backgroundScope, initialBot = bot)
+        val started = CompletableDeferred<Unit>()
+        val releaseOldRead = CompletableDeferred<Unit>()
+        gateway.readBot = {
+            started.complete(Unit)
+            releaseOldRead.await()
+            bot
+        }
+        val oldRead = launch { vm.refreshNow() }
+        started.await()
+
+        vm.updatePurpose("  Keep nightly builds green  ")
+        assertEquals(listOf("Keep nightly builds green"), gateway.purposeCalls)
+        assertEquals("Keep nightly builds green", vm.state.value.bot?.purpose)
+        assertFalse(vm.state.value.purposeBusy)
+
+        releaseOldRead.complete(Unit)
+        oldRead.join()
+        assertEquals("Keep nightly builds green", vm.state.value.bot?.purpose)
+    }
+
+    @Test
+    fun `updatePurpose rethrows errors clears busy flag and keeps owner alive`() = runTest {
+        val owner = Job()
+        try {
+            val gateway = Gateway().apply {
+                updatePurposeHandler = { throw IOException("Purpose rejected") }
+            }
+            val vm = BotLedgerViewModel(bot.id, gateway, CoroutineScope(coroutineContext + owner), initialBot = bot)
+            assertFailsWith<IOException> { vm.updatePurpose("Updated purpose") }
+            assertTrue(owner.isActive)
+            assertFalse(vm.state.value.purposeBusy)
+            assertEquals("", vm.state.value.bot?.purpose)
+        } finally {
+            owner.cancel()
+        }
+    }
+
     private class Gateway(vararg initialItems: BotItem) : BotLedgerGateway {
         var items = initialItems.toList()
         val patchCalls = mutableListOf<String>()
+        val purposeCalls = mutableListOf<String>()
         var readBot: suspend () -> BotSummary = { bot }
         var readItems: suspend () -> List<BotItem> = { items }
         var beforePatch: suspend (String, UpdateBotItemRequest) -> Unit = { _, _ -> }
         var create: suspend (CreateBotItemRequest) -> Unit = { throw IOException("Create rejected") }
+        var updatePurposeHandler: suspend (String) -> BotSummary = { purpose ->
+            purposeCalls += purpose
+            bot.copy(purpose = purpose)
+        }
 
         /** The item ids the last ledger tick named (web `ledgerItemIds`). */
         var itemIds: Set<String> = emptySet()
@@ -299,6 +345,7 @@ class BotLedgerStateTest {
         override suspend fun createItem(botId: String, request: CreateBotItemRequest) = create(request)
         override suspend fun archiveBot(botId: String) = Unit
         override suspend fun updatePaused(botId: String, paused: Boolean) = bot.copy(state = if (paused) "paused" else "active")
+        override suspend fun updatePurpose(botId: String, purpose: String): BotSummary = updatePurposeHandler(purpose)
         override suspend fun commentItem(botId: String, itemId: String, text: String) = Unit
 
         override suspend fun updateItem(botId: String, itemId: String, request: UpdateBotItemRequest) {

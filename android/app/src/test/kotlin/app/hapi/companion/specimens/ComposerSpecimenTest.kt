@@ -96,13 +96,22 @@ class ComposerSpecimenTest {
         assertEquals(32.dp, scratch.bottom - scratch.top, "scratchlist height")
         assertEquals(scratch.top, box("composer-attach").top, "circles share a top edge")
         assertEquals(scratch.top, box("composer-abort").top, "circles share a top edge")
-        // The send is a 64×48 capsule 8dp in from the card's right edge (P7c:
-        // it was a 64-wide block filling the card's height); the row ends 8
-        // inside that, the dictation button 32 before it.
-        assertEquals(284.dp, box("composer-dictate").left)
+        // The send button decouples its 56×48 touch box (flush on the card's
+        // bottom edge) from its centered 56×34 CircleShape visual capsule, so
+        // its vertical midline matches the 32dp toolbar circles; the toolbar
+        // row ends 8dp before the primary, with the 32dp mic button at 292dp.
+        assertEquals(292.dp, box("composer-dictate").left)
         val primary = box("composer-primary")
-        assertEquals(64.dp, primary.right - primary.left, "the send capsule is 64 wide")
-        assertEquals(48.dp, primary.bottom - primary.top, "and 48 tall — a tall draft no longer stretches it")
+        assertEquals(56.dp, primary.right - primary.left, "the primary touch box is 56 wide")
+        assertEquals(48.dp, primary.bottom - primary.top, "the primary touch height stays >= 48dp")
+        val capsule = box("composer-primary-capsule")
+        assertEquals(56.dp, capsule.right - capsule.left, "the visual capsule is 56 wide")
+        assertEquals(34.dp, capsule.bottom - capsule.top, "the visual capsule is 34dp tall")
+        assertEquals(
+            (scratch.top + scratch.bottom) / 2,
+            (capsule.top + capsule.bottom) / 2,
+            "34dp visual capsule shares the optical midline of the 32dp toolbar circles",
+        )
         // At rest the abort button is there and dimmed, as on the web.
         compose.onNodeWithContentDescription("Abort").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Attach file").assertIsEnabled()

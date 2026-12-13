@@ -8,7 +8,9 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -109,6 +111,7 @@ internal object ShareCardMathCapture {
         fun release() {
             val target = view ?: return
             view = null
+            runCatching { (target.parent as? ViewGroup)?.removeView(target) }
             runCatching { target.stopLoading() }
             runCatching { target.destroy() }
         }
@@ -139,7 +142,15 @@ internal object ShareCardMathCapture {
             }
         }
 
-        val created = runCatching { createView(context, onHeight) }.getOrNull()
+        val onProcessGone: () -> Unit = {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                finish(null)
+            } else {
+                main.post { finish(null) }
+            }
+        }
+
+        val created = runCatching { createView(context, onHeight, onProcessGone) }.getOrNull()
         if (created == null) {
             finish(null)
             return@suspendCancellableCoroutine
@@ -172,7 +183,11 @@ internal object ShareCardMathCapture {
      * paints into our canvas.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createView(context: Context, onHeight: (Int) -> Unit): WebView =
+    private fun createView(
+        context: Context,
+        onHeight: (Int) -> Unit,
+        onProcessGone: () -> Unit,
+    ): WebView =
         WebView(context).apply {
             settings.apply {
                 javaScriptEnabled = true
@@ -186,34 +201,10 @@ internal object ShareCardMathCapture {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             addJavascriptInterface(HeightBridge(onHeight), "MathBridge")
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView,
-                    request: WebResourceRequest,
-                ): WebResourceResponse? = when (request.url.scheme?.lowercase()) {
-                    "http", "https", "ws", "wss" -> WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        ByteArrayInputStream(ByteArray(0)),
-                    )
-
-                    else -> super.shouldInterceptRequest(view, request)
-                }
-
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
-
-                override fun onPageFinished(view: WebView, url: String?) {
-                    // Second chance: the document's own report is the first, this
-                    // re-measure the one that still lands if the bridge was slow.
-                    view.evaluateJavascript(
-                        "(function(){var b=document.body;return Math.max(" +
-                            "document.documentElement?document.documentElement.scrollHeight:0," +
-                            "b?b.scrollHeight:0)|0})()",
-                    ) { value ->
-                        value?.toIntOrNull()?.let(onHeight)
-                    }
-                }
-            }
+            webViewClient = ShareCardMathWebViewClient(
+                onHeight = onHeight,
+                onProcessGone = onProcessGone,
+            )
         }
 
     /** Lay the detached view out at exactly the box we want and paint it there. */
@@ -227,5 +218,54 @@ internal object ShareCardMathCapture {
         view.layout(0, 0, width, height)
         view.draw(canvas)
         return bitmap
+    }
+}
+
+/**
+ * Offline [WebViewClient] for [ShareCardMathCapture] that handles Chromium
+ * renderer termination gracefully (returns `true`, detaches and destroys the
+ * WebView, then settles the capture as `null`).
+ */
+internal class ShareCardMathWebViewClient(
+    private val onHeight: (Int) -> Unit,
+    private val onProcessGone: () -> Unit,
+) : WebViewClient() {
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest,
+    ): WebResourceResponse? = when (request.url.scheme?.lowercase()) {
+        "http", "https", "ws", "wss" -> WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            ByteArrayInputStream(ByteArray(0)),
+        )
+
+        else -> super.shouldInterceptRequest(view, request)
+    }
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+
+    override fun onPageFinished(view: WebView, url: String?) {
+        // Second chance: the document's own report is the first, this
+        // re-measure the one that still lands if the bridge was slow.
+        runCatching {
+            view.evaluateJavascript(
+                "(function(){var b=document.body;return Math.max(" +
+                    "document.documentElement?document.documentElement.scrollHeight:0," +
+                    "b?b.scrollHeight:0)|0})()",
+            ) { value ->
+                value?.toIntOrNull()?.let(onHeight)
+            }
+        }
+    }
+
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        if (view != null) {
+            runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            runCatching { view.stopLoading() }
+            runCatching { view.destroy() }
+        }
+        onProcessGone()
+        return true
     }
 }

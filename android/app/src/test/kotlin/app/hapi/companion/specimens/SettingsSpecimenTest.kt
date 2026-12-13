@@ -86,11 +86,11 @@ class SettingsSpecimenTest {
                 Box(Modifier.size(1.dp))
             }
         }
-        assertEquals(52f, box("Settings").left.value, 0.01f, "the title's left edge")
-        assertEquals(57f, (tagBox("settings-header").bottom - tagBox("settings-header").top).value, 0.01f, "56px over a hairline")
+        assertEquals(72f, box("Settings").left.value, 0.01f, "title sits 12dp after the 44dp floating back button")
+        assertEquals(64f, (tagBox("settings-header").bottom - tagBox("settings-header").top).value, 0.01f, "floating back button header height")
         val description = box("Choose a category.")
-        assertEquals(12f, description.left.value, 0.01f, "the page's left padding")
-        assertEquals(73f, description.top.value, 0.01f, "16px below the header")
+        assertEquals(16f, description.left.value, 0.01f, "the page's left padding")
+        assertEquals(80f, description.top.value, 0.01f, "16px below the header")
     }
 
     /** The web's index row: 46px of text inside 12px of padding, the name 12px in. */

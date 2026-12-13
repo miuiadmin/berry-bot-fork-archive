@@ -13,54 +13,87 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.TextAttribute
 import androidx.appcompat.widget.AppCompatEditText
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.hapi.companion.R
 
-/** A keyboard surface for the PTY, deliberately not the command-mode draft. */
+/**
+ * Imperative handle over the compact Direct-mode IME proxy so tapping the
+ * terminal canvas or the keyboard toggle button can open/close the soft keyboard.
+ */
+@Stable
+internal class TerminalDirectInputController {
+    internal var field: TerminalKeyboardField? = null
+
+    fun focusAndShowKeyboard() {
+        val view = field ?: return
+        if (!view.isEnabled) return
+        view.requestFocus()
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    fun hideKeyboard() {
+        val view = field ?: return
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        view.clearFocus()
+    }
+}
+
+/**
+ * Compact focus-proxy keyboard surface for the PTY (no extra 48dp box chrome):
+ * keeps a focusable [TerminalKeyboardField] mounted with [terminal-direct-input]
+ * so hardware keyboards and soft IME input flow directly to the PTY when tapped.
+ */
 @Composable
 internal fun TerminalDirectInput(
     enabled: Boolean,
     onData: (String) -> Unit,
     onPaste: () -> Unit,
     modifier: Modifier = Modifier,
+    controller: TerminalDirectInputController? = null,
+    autoRequestFocus: Boolean = false,
 ) {
     val label = stringResource(R.string.terminal_input_mode_direct)
-    val colors = MaterialTheme.colorScheme
-    val field = remember { arrayOfNulls<TerminalKeyboardField>(1) }
+    val localController = remember { TerminalDirectInputController() }
+    val activeController = controller ?: localController
     AndroidView(
-        modifier = modifier.heightIn(min = 48.dp)
-            .border(1.dp, if (enabled) colors.outline else colors.outlineVariant, RoundedCornerShape(6.dp))
+        modifier = modifier
+            .size(1.dp)
+            .alpha(0f)
             .testTag("terminal-direct-input"),
-        factory = { context -> TerminalKeyboardField(context).also { field[0] = it } },
+        factory = { context ->
+            TerminalKeyboardField(context).also { view ->
+                activeController.field = view
+            }
+        },
         update = { view ->
+            activeController.field = view
             view.setTerminalEnabled(enabled)
             view.onData = onData
             view.onPaste = onPaste
-            view.hint = label
-            view.setTextColor(colors.onSurface.toArgb())
-            view.setHintTextColor(colors.onSurfaceVariant.toArgb())
+            view.contentDescription = label
         },
         onRelease = { view ->
             view.setTerminalEnabled(false)
-            field[0] = null
+            if (activeController.field === view) activeController.field = null
         },
     )
-    LaunchedEffect(enabled) {
-        if (enabled) field[0]?.requestFocus()
+    LaunchedEffect(enabled, autoRequestFocus) {
+        if (enabled && autoRequestFocus) activeController.field?.requestFocus()
     }
 }
 

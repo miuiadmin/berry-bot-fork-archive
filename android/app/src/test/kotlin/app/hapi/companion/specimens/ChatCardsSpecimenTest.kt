@@ -719,7 +719,7 @@ class ChatCardsSpecimenTest {
         val text = one("Reconnect stampedes")
         near(toggle.bottom, body.top, "the body begins where the line ends")
         near(toggle.bottom + 1.dp + 12.dp, text.top, "the rule's pixel, then 12px (a first paragraph has no top margin)")
-        assertTrue(abs((text.h().value * 3f) % 28f) <= 1f, "whole 15/28 lines: ${text.h()}")
+        assertTrue(abs(text.h().value % 22f) <= 1f, "whole 15/22 lines: ${text.h()}")
         near(26.dp, text.left, "14px in from the card's edge (12 + 14)")
         val ink = compose.pixelsOf(view!!, "reasoning-body")
         val pixels = IntArray(ink.width * ink.height).also { ink.getPixels(it, 0, ink.width, 0, 0, ink.width, ink.height) }

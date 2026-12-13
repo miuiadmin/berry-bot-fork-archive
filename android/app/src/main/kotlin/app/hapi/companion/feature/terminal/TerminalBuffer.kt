@@ -8,44 +8,101 @@ package app.hapi.companion.feature.terminal
  */
 class TerminalLine(
     cells: MutableList<TerminalCell> = ArrayList(),
-    var isWrapped: Boolean = false,
+    isWrapped: Boolean = false,
 ) {
     var cells: MutableList<TerminalCell> = cells
         private set
 
+    var isWrapped: Boolean = isWrapped
+        set(value) {
+            if (field != value) {
+                field = value
+                markDirty()
+            }
+        }
+
+    /** Monotonic row mutation counter used by [TerminalEmulator.snapshot] to reuse unchanged rows. */
+    var version: Long = 0L
+        private set
+
+    /** Non-cursor snapshot cache tied to [version]. */
+    internal var cachedSnapshotVersion: Long = -1L
+    internal var cachedSnapshotLine: TerminalSnapshotLine? = null
+
     val cellCount: Int get() = cells.size
+
+    fun markDirty() {
+        version++
+        cachedSnapshotVersion = -1L
+        cachedSnapshotLine = null
+    }
 
     fun cellAt(index: Int): TerminalCell? = cells.getOrNull(index)
 
     fun setCell(index: Int, cell: TerminalCell) {
         while (cells.size <= index) cells.add(TerminalCell.BLANK)
-        cells[index] = cell
+        if (cells[index] != cell) {
+            cells[index] = cell
+        }
+        markDirty()
     }
 
     fun clearRange(fromIndex: Int, toIndexExclusive: Int) {
         if (fromIndex >= cells.size || toIndexExclusive <= 0) return
         val from = fromIndex.coerceAtLeast(0)
         val to = toIndexExclusive.coerceAtMost(cells.size)
+        if (from >= to) return
         for (i in from until to) cells[i] = TerminalCell.BLANK
+        markDirty()
+    }
+
+    /** Deletes up to [count] cells starting at [fromIndex], shifting trailing cells left. */
+    fun deleteCells(fromIndex: Int, count: Int) {
+        if (count <= 0) return
+        val from = fromIndex.coerceAtMost(cells.size)
+        val end = (from + count).coerceAtMost(cells.size)
+        if (end <= from) return
+        repeat(end - from) { cells.removeAt(from) }
+        markDirty()
+    }
+
+    /** Inserts [count] blank cells at [fromIndex], shifting trailing cells right. */
+    fun insertBlanks(fromIndex: Int, count: Int) {
+        if (count <= 0) return
+        val from = fromIndex.coerceAtMost(cells.size)
+        repeat(count) { cells.add(from, TerminalCell.BLANK) }
+        markDirty()
     }
 
     /** Cells from [fromIndex] onward are removed (line gets shorter). */
     fun truncateFrom(fromIndex: Int) {
         if (fromIndex <= 0) {
-            cells.clear()
+            if (cells.isNotEmpty()) {
+                cells.clear()
+                markDirty()
+            }
             return
         }
+        if (cells.size <= fromIndex) return
         while (cells.size > fromIndex) cells.removeAt(cells.size - 1)
+        markDirty()
     }
 
     /** Blank-run trim: xterm erases leave trailing blanks; we drop them to keep lines compact. */
     fun trimTrailingBlanks() {
-        while (cells.isNotEmpty() && cells.last() == TerminalCell.BLANK) cells.removeAt(cells.size - 1)
+        var removed = false
+        while (cells.isNotEmpty() && cells.last() == TerminalCell.BLANK) {
+            cells.removeAt(cells.size - 1)
+            removed = true
+        }
+        if (removed) markDirty()
     }
 
     fun clear() {
+        val hadContent = cells.isNotEmpty() || isWrapped
         cells.clear()
         isWrapped = false
+        if (hadContent) markDirty()
     }
 
     fun copy(): TerminalLine = TerminalLine(ArrayList(cells), isWrapped)

@@ -1,0 +1,4 @@
+<resources>
+    <string name="floating_toast_open_chat">会話を開く</string>
+    <string name="floating_toast_dismiss">通知を閉じる</string>
+</resources>

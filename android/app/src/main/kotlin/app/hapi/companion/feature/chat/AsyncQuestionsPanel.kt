@@ -167,8 +167,7 @@ internal fun AsyncQuestionsPanel(
     LaunchedEffect(expanded) { if (!expanded) focusManager.clearFocus() }
     val tokens = MaterialTheme.hapiTokens
     val line = HapiTypography.wholeLines(MaterialTheme.typography.bodyMedium)
-    // `rounded-xl`: the border takes a pixel of the box, as a CSS border does.
-    val shape = RoundedCornerShape(12.dp)
+    val shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.FloatingShape
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -176,15 +175,15 @@ internal fun AsyncQuestionsPanel(
             .padding(bottom = 8.dp)
             .testTag("async-questions")
             .clip(shape)
-            .background(tokens.bg)
-            .border(1.dp, tokens.border, shape)
+            .background(app.hapi.companion.ui.theme.BerrySurfaceSpec.elevatedSurface(tokens))
+            .border(0.5.dp, app.hapi.companion.ui.theme.BerrySurfaceSpec.whisperRim(tokens), shape)
             .padding(1.dp),
     ) {
         // web: `flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm`.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(shape)
                 .clickable(role = Role.Button) { expanded = !expanded }
                 .testTag("async-questions-header")
                 .padding(horizontal = 12.dp, vertical = 8.dp),

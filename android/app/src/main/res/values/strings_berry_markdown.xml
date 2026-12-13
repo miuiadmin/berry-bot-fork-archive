@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Berry markdown batch: GFM alert titles, task-list accessibility states,
+  code-block copy/expand labels, image retry cue, and math recovery label.
+  Kept in its own file so all four locale tables stay in lockstep without
+  touching strings.xml.
+-->
+<resources>
+    <!-- GFM alert callout titles -->
+    <string name="berry_md_callout_note">Note</string>
+    <string name="berry_md_callout_tip">Tip</string>
+    <string name="berry_md_callout_important">Important</string>
+    <string name="berry_md_callout_warning">Warning</string>
+    <string name="berry_md_callout_caution">Caution</string>
+    <!-- GFM task-list checkbox state descriptions -->
+    <string name="berry_md_task_done">Completed</string>
+    <string name="berry_md_task_todo">Incomplete</string>
+    <!-- Code block copy confirmation and collapse/expand bar -->
+    <string name="berry_md_code_copied">Copied</string>
+    <string name="berry_md_code_expand">Show all (%1$d lines)</string>
+    <string name="berry_md_code_collapse">Collapse</string>
+    <!-- Inline markdown image failure retry hint -->
+    <string name="berry_md_image_retry">Tap to retry</string>
+    <!-- Math fallback reload hint after WebView renderer termination -->
+    <string name="berry_md_math_reload">Tap to reload formula</string>
+</resources>

@@ -55,6 +55,7 @@ class SystemUpdateInstaller(private val context: Context) : UpdateInstaller {
     override fun install(apk: File): InstallLaunch {
         // API 26+ (minSdk): the per-app switch that `REQUEST_INSTALL_PACKAGES` gates.
         if (!context.packageManager.canRequestPackageInstalls()) return InstallLaunch.UnknownSourcesBlocked
+        if (!apk.isFile || apk.length() <= 0L) return InstallLaunch.NoInstaller
         val uri = try {
             FileProvider.getUriForFile(context, authority(), apk)
         } catch (_: IllegalArgumentException) {

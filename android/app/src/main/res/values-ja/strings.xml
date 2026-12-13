@@ -7,7 +7,7 @@
   stay untranslated. Japanese has no plural forms, so plurals only use "other".
 -->
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">HAPI</string>
+    <string name="app_name">Berry-HAPI</string>
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">コピー</string>
@@ -952,6 +952,7 @@
     <string name="chat_send_error_session_inactive">このセッションはアーカイブされています。メッセージを送信するには再開してください。</string>
     <!-- web `toast.ready.title` -->
     <string name="toast_ready_title">入力待ちです</string>
+    <string name="toast_reply_title">%1$s に新しい返信</string>
     <!-- web `toast.ready.body` -->
     <string name="toast_ready_body">%1$s が %2$s で待機中です</string>
     <!-- web `toast.scheduledNotSent.title` -->
@@ -1174,6 +1175,7 @@
     <string name="chat_open_trace_none">このセッションのトレースはまだ記録されていません。</string>
     <string name="chat_open_trace_cached">キャッシュ済み</string>
     <string name="chat_open_trace_loading">初期メッセージを読み込み中…</string>
+    <string name="chat_open_trace_first_draw">最初のメッセージ描画：%1$s</string>
     <string name="chat_open_trace_summary">初回 %1$s · 完了 %2$s · リクエスト %3$d · 行 %4$d</string>
     <string name="chat_open_trace_col_request">リクエスト</string>
     <string name="chat_open_trace_col_start">開始</string>
@@ -1242,7 +1244,7 @@
     <string name="pending_row_parked">停止しました。まだ送信されていません</string>
     <string name="pending_action_send_parked">送信</string>
     <string name="pending_action_resume_and_send">再開して送信</string>
-    <string name="send_status_sending">送信中…</string>
+    <string name="send_status_sending">送信中</string>
     <string name="send_status_failed">送信失敗</string>
     <string name="send_action_retry">再試行</string>
     <string name="send_action_cancel_sending">送信をキャンセル</string>

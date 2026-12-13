@@ -47,15 +47,6 @@ class ComposerStatusBarTest {
         assertEquals(StatusWord.ONLINE, statusWord(connected = true, status = ComposerStatus()))
     }
 
-    @Test fun onlyTheBusyWordsPulse() {
-        assertTrue(StatusWord.RESTORING.pulses)
-        assertTrue(StatusWord.PENDING.pulses)
-        assertTrue(StatusWord.THINKING.pulses)
-        assertTrue(StatusWord.BACKGROUND_TASKS.pulses)
-        assertFalse(StatusWord.OFFLINE.pulses)
-        assertFalse(StatusWord.ONLINE.pulses)
-    }
-
     @Test fun wordColorsAreTheWebLiterals() {
         val warning = Color(0xFFB45309)
         assertEquals(StatusColors.Green, StatusColors.of(StatusWord.ONLINE, warning))

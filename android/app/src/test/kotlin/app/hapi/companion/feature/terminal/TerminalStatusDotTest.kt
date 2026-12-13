@@ -90,4 +90,10 @@ class TerminalStatusDotTest {
         // The dot does not repeat the banner's sentence: it says the state, once, and the banner says why.
         assertEquals(listOf(word(R.string.terminal_status_offline)), spoken())
     }
+
+    @Test
+    fun `reconnecting announces the reconnecting label`() {
+        meter(TerminalStatus.Reconnecting("ping timeout"))
+        assertEquals(listOf(word(R.string.berry_terminal_status_reconnecting)), spoken())
+    }
 }

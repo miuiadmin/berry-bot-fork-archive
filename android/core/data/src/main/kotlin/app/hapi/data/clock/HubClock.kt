@@ -171,6 +171,29 @@ class HubClock(
         s.epochMs + (monotonicNowMs - s.receivedAtMs)
     }
 
+    /**
+     * The hub's instant, or `null` when this device has no sample.
+     *
+     * [now] answers with the device's wall clock when there is no sample, which is
+     * right for an age ("5 minutes ago", measured for a human) and wrong for a
+     * verdict. A verdict is a claim about the hub's work — "this session is busy",
+     * "this meter is a record that may be erased" — and a device twenty minutes fast
+     * turns a live meter into a zombie while one twenty minutes slow keeps a dead
+     * meter pulsing. With no sample there is no claim to make: not `live`, not
+     * `stale`, and not `none` either (which would quietly say "Stopped").
+     *
+     * So callers that claim read this and `SessionSummary.jobClaim(nowMs:)`, which
+     * answers `null` — unknown — and the row falls back to what the session itself
+     * says (`active` / `thinking`) plus the meter chip it already has. The `null` is
+     * not a hedge: it is the honest answer, and it ends with the first answer that
+     * carries a clock (`X-Hapi-Server-Time`, or `serverTime` from a hub older than
+     * the header).
+     *
+     * Ages keep the wall-clock fallback ([now]): a relative time that is off by the
+     * skew is a lesser evil than a blank one, and nothing acts on it.
+     */
+
+
     /** Whether a hub timestamp has been taken yet (false = [now] is the monotonic wall fallback). */
     val hasSample: Boolean get() = synchronized(lock) {
         dropTimelinesTheDeviceLeft(monotonicMs())

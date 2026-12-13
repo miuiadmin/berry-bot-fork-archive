@@ -1,4 +1,19 @@
-# HAPI
+# Berry Bot
+
+**Berry Bot is an independent downstream fork of [HAPI](https://github.com/tiann/hapi) by [@tiann](https://github.com/tiann).**
+Upstream is the source of the hub, CLI, web client and the native app shells; Berry Bot keeps that
+architecture and diverges where we deliberately ship our own thing — most visibly the Android client,
+which is the in-house **Berry-HAPI** app (`com.berry.hapi`, Berry Design) instead of upstream's
+`run.hapi.companion` build.
+
+- **Upstream:** `tiann/hapi` (read-only mirror of what we sync from; see [docs/UPSTREAM.md](docs/UPSTREAM.md))
+- **This fork:** `miuiadmin/berry-bot`, default branch `stack` — one repo for the whole stack, our Android included
+- **Divergence policy:** we develop independently here and send **selective** pull requests upstream for the parts that are genuinely common (hub, CLI, shared protocol, web). Fork-specific work stays in this fork.
+- **Android distribution:** [Releases](https://github.com/miuiadmin/berry-bot/releases) publish `berry-hapi-android-<version>-<versionCode>.apk` plus `checksums.sha256`; the app updates itself from this feed.
+
+Everything below is the upstream HAPI description, kept verbatim so this fork stays legible against it.
+
+---
 
 Run official Claude Code / Codex / Cursor Agent / Grok Build / OpenCode / Kimi / Copilot / Antigravity / Pi / DeepSeek Harness sessions and control them remotely through native iOS / Android apps, Web / PWA, or Telegram Mini App.
 

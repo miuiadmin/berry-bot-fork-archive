@@ -184,29 +184,44 @@ class ComposerDictationSendTest {
     fun `a recording take shows a small Send capsule beside the primary that ends the take into a send`() {
         mount(ComposerUiState(text = "typed meanwhile", isSending = false, canSteer = false), dictation = DictationState.Recording(startedAtMs = 0))
 
-        // P7c: a 56×48 capsule 4dp before the primary — the web's 32dp disc
-        // grew into the 48dp tap target the platform asks for, and kept the
-        // composer card's own 20dp corner instead of a full circle.
-        val capsule = roundSend().assertIsDisplayed().assertIsEnabled().assert(labelIs("Send"))
-        val capsuleRect = capsule.fetchSemanticsNode().boundsInRoot
+        // Outer 48×48 touch target sits 4dp before the primary (both flush on
+        // the card's bottom edge); inner visual capsule is a refined 46×34 pill
+        // centered on the same vertical midline as the primary's 34dp capsule.
+        val touchBox = roundSend().assertIsDisplayed().assertIsEnabled().assert(labelIs("Send"))
+        val touchRect = touchBox.fetchSemanticsNode().boundsInRoot
+        val visualCapsuleRect = compose
+            .onNodeWithTag("composer-dictation-send-capsule", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
         val primaryRect = primary().fetchSemanticsNode().boundsInRoot
+        val primaryCapsuleRect = compose
+            .onNodeWithTag("composer-primary-capsule", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
         val density = compose.density
         val gapPx = with(density) { 4.dp.toPx() }
-        val widthPx = with(density) { 56.dp.toPx() }
-        val heightPx = with(density) { 48.dp.toPx() }
+        val touchWidthPx = with(density) { 48.dp.toPx() }
+        val touchHeightPx = with(density) { 48.dp.toPx() }
+        val visualWidthPx = with(density) { 46.dp.toPx() }
+        val visualHeightPx = with(density) { 34.dp.toPx() }
         assertTrue(
-            kotlin.math.abs((primaryRect.left - capsuleRect.right) - gapPx) <= 1f,
-            "a 4px gap before the primary, was ${with(density) { (primaryRect.left - capsuleRect.right).toDp() }}",
+            kotlin.math.abs((primaryRect.left - touchRect.right) - gapPx) <= 1f,
+            "a 4px gap before the primary, was ${with(density) { (primaryRect.left - touchRect.right).toDp() }}",
         )
-        assertTrue(kotlin.math.abs((capsuleRect.right - capsuleRect.left) - widthPx) <= 1f, "56 wide: ${capsuleRect.right - capsuleRect.left}px")
-        assertTrue(kotlin.math.abs((capsuleRect.bottom - capsuleRect.top) - heightPx) <= 1f, "48 tall: ${capsuleRect.bottom - capsuleRect.top}px")
-        // The two sends share a bottom edge, level with the toolbar row above them.
+        assertTrue(kotlin.math.abs((touchRect.right - touchRect.left) - touchWidthPx) <= 1f, "48 touch wide: ${touchRect.right - touchRect.left}px")
+        assertTrue(kotlin.math.abs((touchRect.bottom - touchRect.top) - touchHeightPx) <= 1f, "48 touch tall: ${touchRect.bottom - touchRect.top}px")
+        assertTrue(kotlin.math.abs((visualCapsuleRect.right - visualCapsuleRect.left) - visualWidthPx) <= 1f, "46 visual wide: ${visualCapsuleRect.right - visualCapsuleRect.left}px")
+        assertTrue(kotlin.math.abs((visualCapsuleRect.bottom - visualCapsuleRect.top) - visualHeightPx) <= 1f, "34 visual tall: ${visualCapsuleRect.bottom - visualCapsuleRect.top}px")
+        assertTrue(kotlin.math.abs((primaryCapsuleRect.bottom - primaryCapsuleRect.top) - visualHeightPx) <= 1f, "primary visual capsule 34 tall")
+        // The two touch targets share the card's bottom edge, and their visual pills share one center line.
         assertTrue(
-            kotlin.math.abs(capsuleRect.bottom - primaryRect.bottom) <= 1f,
+            kotlin.math.abs(touchRect.bottom - primaryRect.bottom) <= 1f,
             "the capsule and the primary end on the same line",
         )
+        assertTrue(
+            kotlin.math.abs(visualCapsuleRect.center.y - primaryCapsuleRect.center.y) <= 1f,
+            "visual capsules share the same vertical midline",
+        )
 
-        capsule.performClick()
+        touchBox.performClick()
 
         assertEquals(1, dictationSends)
         assertEquals(0, toggles)

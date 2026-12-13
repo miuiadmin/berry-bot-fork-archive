@@ -4,6 +4,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -658,6 +660,50 @@ class TerminalEmulatorTest {
         term.reset()
         assertNotEquals(first, second)
         assertNotEquals(second, third)
+    }
+
+    @Test
+    fun `alt screen marks the cursor run so TUIs like vim show the cursor`() {
+        val term = emulator(cols = 20, rows = 5)
+        term.write("\u001B[?1049h")
+        term.write("\u001B[2;4Hhello")
+        term.write("\u001B[2;5H") // row 1 (0-based), col 4 (0-based) -> 'e'
+        val snapshot = term.snapshot()
+        assertEquals(1, snapshot.cursorLine)
+        assertEquals(4, snapshot.cursorCol)
+        val cursorRun = snapshot.cursorRuns().single()
+        assertEquals("e", cursorRun.text)
+    }
+
+    @Test
+    fun `snapshot reuses unchanged TerminalSnapshotLine instances via row version`() {
+        val term = emulator(cols = 40, rows = 6)
+        term.write("row-zero\r\nrow-one\r\nrow-two")
+        val first = term.snapshot()
+        // Mutate only row 2 (the cursor row); rows 0 and 1 are untouched.
+        term.write("-more")
+        val second = term.snapshot()
+        assertSame(first.lines[0], second.lines[0], "unchanged row 0 should reuse cached snapshot line")
+        assertSame(first.lines[1], second.lines[1], "unchanged row 1 should reuse cached snapshot line")
+        assertNotSame(first.lines[2], second.lines[2], "mutated cursor row should rebuild")
+    }
+
+    @Test
+    fun `clearForUser wipes scrollback and main screen without clobbering alt screen`() {
+        val term = emulator(cols = 20, rows = 3)
+        term.write("a\r\nb\r\nc\r\nd\r\ne")
+        assertTrue(term.snapshot().scrollbackCount > 0)
+        term.clearForUser()
+        val cleared = term.snapshot()
+        assertEquals(0, cleared.scrollbackCount)
+        assertEquals("", cleared.screenRow(0).trim())
+        assertEquals(0, cleared.cursorLine)
+        assertEquals(0, cleared.cursorCol)
+
+        // Alt screen stays intact (TUIs handle Ctrl+L redraw themselves).
+        term.write("\u001B[?1049hvim-ui")
+        term.clearForUser()
+        assertEquals("vim-ui", term.snapshot().screenRow(0).trimEnd())
     }
 }
 

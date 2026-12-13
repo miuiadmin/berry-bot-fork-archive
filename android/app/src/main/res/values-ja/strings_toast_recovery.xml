@@ -1,0 +1,11 @@
+<resources>
+    <string name="toast_recovery_review">通知を確認</string>
+    <string name="toast_recovery_open_sessions">セッション一覧を開く</string>
+    <string name="toast_recovery_clear_reminder">追加通知のお知らせを消す</string>
+    <plurals name="toast_recovery_more_from_source">
+        <item quantity="other">ほかに %d 件の通知があります。セッション一覧から保留中のリクエストとタスクの結果を確認できます。</item>
+    </plurals>
+    <plurals name="toast_recovery_more">
+        <item quantity="other">ほかに %d 件の通知がありました。詳細はここでは確認できません。</item>
+    </plurals>
+</resources>

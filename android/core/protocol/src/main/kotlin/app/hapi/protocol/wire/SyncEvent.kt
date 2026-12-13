@@ -159,6 +159,8 @@ sealed interface SyncEvent {
             val body: String,
             val sessionId: String,
             val url: String,
+            /** Optional; current Hub SSE toasts normally omit the request ID carried by native push. */
+            val requestId: String? = null,
         )
     }
 

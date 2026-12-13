@@ -38,12 +38,29 @@ object MessageMerge {
      *   user message sits within 10 s of the same position;
      * - stable sort by [comparator].
      */
+    private fun dedupeAndSort(messages: List<WindowMessage>): List<WindowMessage> {
+        if (messages.size <= 1) return messages
+        val byId = LinkedHashMap<String, WindowMessage>(messages.size)
+        for (message in messages) {
+            val current = byId[message.id]
+            var next = message
+            if (current != null && current.invokedAtOrNull != null && message.invokedAtOrNull == null) {
+                next = next.withInvokedAt(current.invokedAtOrNull!!)
+            }
+            if (current != null && current.steered && !message.steered) {
+                next = next.copy(steered = true)
+            }
+            byId[message.id] = next
+        }
+        return byId.values.sortedWith(comparator)
+    }
+
     fun mergeMessages(existing: List<WindowMessage>, incoming: List<WindowMessage>): List<WindowMessage> {
         if (existing.isEmpty()) {
-            return incoming.sortedWith(comparator)
+            return dedupeAndSort(incoming)
         }
         if (incoming.isEmpty()) {
-            return existing.sortedWith(comparator)
+            return dedupeAndSort(existing)
         }
 
         val byId = LinkedHashMap<String, WindowMessage>()

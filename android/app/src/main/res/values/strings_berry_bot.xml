@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_bot_new_short">New</string>
+    <string name="berry_bot_archiving">Archiving…</string>
+    <string name="berry_bot_row_stats">In progress %1$d · Workers %2$d</string>
+    <string name="berry_bot_row_more_actions">Bot actions</string>
+    <string name="berry_bot_view_error">View error details</string>
+    <string name="berry_bot_error_detail_title">%1$s error</string>
+    <string name="berry_bot_bar_working">Working %1$d</string>
+    <string name="berry_bot_bar_workers">Workers %1$d</string>
+    <string name="berry_bot_edit_purpose">Edit purpose</string>
+    <string name="berry_bot_add_purpose">Add purpose</string>
+    <string name="berry_bot_purpose_save">Save</string>
+    <string name="berry_bot_purpose_saving">Saving…</string>
+    <string name="berry_bot_purpose_save_failed">Could not update the purpose.</string>
+    <string name="berry_bot_config_title">Bot configuration</string>
+    <string name="berry_bot_config_agent">Agent</string>
+    <string name="berry_bot_config_model">Model</string>
+    <string name="berry_bot_config_model_default">Default</string>
+    <string name="berry_bot_config_permission">Permission mode</string>
+    <string name="berry_bot_config_machine">Machine</string>
+    <string name="berry_bot_config_machine_online">Online</string>
+    <string name="berry_bot_config_home_dir">Home folder</string>
+    <string name="berry_bot_copy_home_dir">Copy home folder</string>
+    <string name="berry_bot_copied">Copied</string>
+    <string name="berry_bot_paused_banner_title">Bot is paused</string>
+    <string name="berry_bot_resume_now">Resume</string>
+    <string name="berry_bot_pull_refresh">Pull to refresh</string>
+    <string name="berry_bot_pull_release">Release to refresh</string>
+    <string name="berry_bot_empty_needs_you_desc">Approval requests and questions from this bot will appear here.</string>
+    <string name="berry_bot_empty_in_progress_desc">Add an item to track work or hand a task to this bot.</string>
+    <string name="berry_bot_empty_done_desc">Completed and canceled items will be archived here for reference.</string>
+    <string name="berry_bot_char_count">%1$d/%2$d</string>
+</resources>

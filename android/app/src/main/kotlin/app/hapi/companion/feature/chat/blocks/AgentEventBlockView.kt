@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.LocalChatInteractions
+import app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand
 import app.hapi.companion.feature.chat.rememberMessageTimestamp
 import app.hapi.companion.ui.components.FitCentered
 import app.hapi.companion.ui.components.FlexRow
@@ -118,6 +119,7 @@ internal fun goalStatusText(event: AgentEvent): String? =
 @Composable
 private fun GoalStatusCard(block: AgentEventBlock, result: GoalResult, raw: String) {
     var expanded by rememberSaveable(block.id) { mutableStateOf(false) }
+    val onCardExpand = LocalOnTranscriptCardExpand.current
     val tokens = MaterialTheme.hapiTokens
     val hint = MaterialTheme.hapi.hint
     val body = HapiTypography.wholeLines(MaterialTheme.typography.bodySmall)
@@ -154,7 +156,11 @@ private fun GoalStatusCard(block: AgentEventBlock, result: GoalResult, raw: Stri
                     Modifier
                         .padding(top = 12.dp)
                         .fillMaxWidth()
-                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .clickable(role = Role.Button) {
+                            val next = !expanded
+                            if (next) onCardExpand?.invoke()
+                            expanded = next
+                        }
                         .testTag("goal-status-raw-toggle-${block.id}"),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -301,9 +307,14 @@ fun AgentEventBlockView(block: AgentEventBlock, modifier: Modifier = Modifier) {
                     val foldState = stringResource(
                         if (expanded) R.string.chat_reasoning_state_expanded else R.string.chat_reasoning_state_collapsed,
                     )
+                    val onCardExpand = LocalOnTranscriptCardExpand.current
                     val header = if (compact.hasSummary) {
                         Modifier
-                            .clickable(role = Role.Button) { expanded = !expanded }
+                            .clickable(role = Role.Button) {
+                                val next = !expanded
+                                if (next) onCardExpand?.invoke()
+                                expanded = next
+                            }
                             .semantics { stateDescription = foldState }
                             .testTag("compaction-header-${block.id}")
                     } else {

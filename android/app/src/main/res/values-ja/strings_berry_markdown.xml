@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Berry Markdown バッチ：GFM コールアウト見出し、タスクリスト状態、コードブロックの
+  コピー／展開ラベル、画像リトライ案内、数式再読み込み案内。strings.xml は変更せず
+  4 ロケールで同一キーセットを維持します。
+-->
+<resources>
+    <!-- GFM コールアウト見出し -->
+    <string name="berry_md_callout_note">ノート</string>
+    <string name="berry_md_callout_tip">ヒント</string>
+    <string name="berry_md_callout_important">重要</string>
+    <string name="berry_md_callout_warning">警告</string>
+    <string name="berry_md_callout_caution">注意</string>
+    <!-- GFM タスクリスト状態説明 -->
+    <string name="berry_md_task_done">完了</string>
+    <string name="berry_md_task_todo">未完了</string>
+    <!-- コードブロックのコピー確認と展開・折りたたみ -->
+    <string name="berry_md_code_copied">コピー済み</string>
+    <string name="berry_md_code_expand">すべて表示（%1$d 行）</string>
+    <string name="berry_md_code_collapse">折りたたむ</string>
+    <!-- Markdown 画像エラー時のリトライ案内 -->
+    <string name="berry_md_image_retry">タップして再試行</string>
+    <!-- WebView レンダラー終了後の数式再読み込み案内 -->
+    <string name="berry_md_math_reload">タップして数式を再読み込み</string>
+</resources>

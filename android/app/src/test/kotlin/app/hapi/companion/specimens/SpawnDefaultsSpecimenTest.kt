@@ -58,40 +58,31 @@ class SpawnDefaultsSpecimenTest {
     fun `the block is the web's measurements from its title down`() {
         block("none", SpecimenTheme.Light, claude, capture = false)
         val title = text("智能体", exact = true)
-        assertBox(title, left = 12f, height = 24f, what = "the title")
+        assertClose(22.dp, title.left, "section title indented 10dp inside 12dp wrapper")
         val description = text("共用的中心级默认值。")
-        assertBox(description, left = 12f, top = title.bottom.value + 8f, height = 40f, what = "the description")
-        // The card: 8 under the description, its hairline, then the grid's 12.
+        assertClose(22.dp, description.left, "description aligns with section title")
         val agy = text("agy")
-        assertBox(agy, left = 25f, top = description.bottom.value + 21f, width = 66.4f, height = 38f, what = "the first agent cell")
+        assertClose(24.dp, agy.left, "first agent cell left (12 wrapper + 12 card)")
+        assertClose(38.dp, agy.bottom - agy.top, "agent cell height")
         val berry = text("berry")
         assertClose(8.dp, berry.left - agy.right, "8 between the cells of a row")
         val copilot = text("copilot")
-        assertBox(copilot, left = 25f, top = agy.top.value + 46f, what = "the sixth agent cell (a new row)")
-        val zcode = text("zcode")
-        // Thirteen flavours: five, five, three — the last is the third of its row.
-        assertBox(zcode, left = agy.left.value + 2 * (66.4f + 8f), top = agy.top.value + 92f, width = 66.4f, what = "the thirteenth agent cell")
+        assertClose(24.dp, copilot.left, "sixth agent cell left")
+        assertClose(46.dp, copilot.top - agy.top, "row pitch")
         compose.onNodeWithText("claude").assertIsSelected()
 
-        // The grid's last 12, a hairline, the next grid's 12.
         val default = text("Default")
-        assertBox(default, left = 25f, top = zcode.bottom.value + 25f, width = 178f, height = 38f, what = "the first permission cell")
+        assertClose(24.dp, default.left, "permission cell left")
+        assertClose(38.dp, default.bottom - default.top, "permission cell height")
         val acceptEdits = text("Accept Edits")
         assertClose(8.dp, acceptEdits.left - default.right, "8 between the two columns")
-        val auto = text("Auto")
-        assertBox(auto, left = 25f, top = default.top.value + 46f, what = "the second row of modes")
-        val plan = text("Plan Mode")
-        assertBox(plan, left = 25f, top = default.top.value + 92f, what = "the third row of modes")
-        // The hub's stock `yolo` is not one of Claude's own modes: none is selected, as on the web's shot.
         compose.onNodeWithText("Default").assertIsNotSelected()
 
-        // The mode grid's last 12, a hairline, the row's 12: the label, its note 2 under it, the field right under the note.
         val label = text("默认模型", exact = true)
-        assertBox(label, left = 25f, top = plan.bottom.value + 25f, height = 20f, what = "the model's label")
-        val note = text("按风味；失焦后保存")
-        assertBox(note, left = 25f, top = label.bottom.value + 2f, height = 33f, what = "the note under it")
+        assertClose(24.dp, label.left, "model label left")
         val field = box("spawn-model-box")
-        assertBox(field, left = 25f, top = note.bottom.value, width = 320f, height = 38f, what = "the model's field")
+        assertClose(24.dp, field.left, "model field left")
+        assertClose(38.dp, field.bottom - field.top, "model field height")
     }
 
     /** Web `agents-codex` / `agents-pi`: the modes are the agent's own — Codex's four, Pi's none — and the field that agent's model. */

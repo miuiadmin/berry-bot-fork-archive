@@ -69,6 +69,41 @@ class SettingsAboutScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "zh-rCN-w412dp-h915dp-xxhdpi")
+    fun `website chevron and privacy chevron align strictly flush on the right edge`() {
+        compose.setContent {
+            HapiTheme(darkTheme = false) {
+                SettingsAboutContent(
+                    onBack = {},
+                    onExportBackup = {},
+                    onImportBackup = {},
+                )
+            }
+        }
+        compose.waitForIdle()
+        val websiteChevron = compose.onNodeWithTag("settings-about-website-chevron", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val privacyChevron = compose.onNodeWithTag("privacy-policy-chevron", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val appVersionValue = compose.onNodeWithTag("settings-about-app-version-value", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val protocolValue = compose.onNodeWithTag("settings-about-protocol-value", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals(
+            privacyChevron.right,
+            websiteChevron.right,
+            1.5f,
+            "Website chevron right edge must align pixel-for-pixel with Privacy Policy chevron",
+        )
+        assertEquals(
+            appVersionValue.right,
+            protocolValue.right,
+            1.5f,
+            "Value rows must align flush on the right edge regardless of text length",
+        )
+    }
+
+    @Test
     @Config(qualifiers = "en-rUS-w1024dp-h530dp")
     fun `wide rail stays in place while detail scrolls and highlights the selected category`() {
         compose.setContent {

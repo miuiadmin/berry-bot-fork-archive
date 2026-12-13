@@ -2,8 +2,10 @@ package app.hapi.companion.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.feature.chat.composer.RecentSkills
@@ -16,7 +18,10 @@ import kotlinx.coroutines.flow.map
  * Process-wide recent-skills DataStore. Separate from `hapi_prefs` (roster /
  * theme) and `chat_drafts` (bursty) — this one writes only on skill picks.
  */
-internal val Context.recentSkillsDataStore: DataStore<Preferences> by preferencesDataStore(name = "recent_skills")
+internal val Context.recentSkillsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "recent_skills",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * [RecentSkills] over a Preferences DataStore: one string key holding

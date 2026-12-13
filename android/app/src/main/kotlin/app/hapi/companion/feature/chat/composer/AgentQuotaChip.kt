@@ -170,6 +170,7 @@ private val ResetTextStyle = TextStyle(fontSize = 11.sp, lineHeight = 13.75f.sp,
 private val PopoverWidth = 288.dp
 private val PopoverMargin = 8.dp
 private val PopoverGap = 6.dp
+private val PopoverShadowInset = 16.dp
 
 /**
  * The clock the countdowns are read from: now, read again every [tickMs] —
@@ -247,17 +248,27 @@ internal fun AgentQuotaPopover(
     // Kept whole: the box's width is this dense-independent size less the margins, and a pixel count is not Dp.
     val windowWidth = with(density) { containerSize.width.toDp() }
     val provider = remember(density) {
+        val margin = with(density) { PopoverMargin.roundToPx() }
+        val gap = with(density) { PopoverGap.roundToPx() }
+        val inset = with(density) { PopoverShadowInset.roundToPx() }
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
                 windowSize: IntSize,
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
-            ): IntOffset = quotaPopoverPosition(
-                anchorBounds, windowSize, popupContentSize,
-                margin = with(density) { PopoverMargin.roundToPx() },
-                gap = with(density) { PopoverGap.roundToPx() },
-            )
+            ): IntOffset {
+                val bodySize = IntSize(
+                    width = (popupContentSize.width - inset * 2).coerceAtLeast(0),
+                    height = (popupContentSize.height - inset * 2).coerceAtLeast(0),
+                )
+                val bodyPos = quotaPopoverPosition(
+                    anchorBounds, windowSize, bodySize,
+                    margin = margin,
+                    gap = gap,
+                )
+                return IntOffset(bodyPos.x - inset, bodyPos.y - inset)
+            }
         }
     }
     Popup(
@@ -265,11 +276,13 @@ internal fun AgentQuotaPopover(
         properties = PopupProperties(focusable = true, excludeFromSystemGesture = true),
         popupPositionProvider = provider,
     ) {
-        AgentQuotaPopoverBody(
-            buckets = buckets,
-            now = now,
-            modifier = Modifier.width(minOf(PopoverWidth, windowWidth - PopoverMargin * 2)),
-        )
+        Box(Modifier.padding(PopoverShadowInset)) {
+            AgentQuotaPopoverBody(
+                buckets = buckets,
+                now = now,
+                modifier = Modifier.width(minOf(PopoverWidth, (windowWidth - PopoverShadowInset * 2).coerceAtLeast(0.dp))),
+            )
+        }
     }
 }
 
@@ -297,17 +310,22 @@ internal fun AgentQuotaPopoverBody(
     is24Hour: Boolean = DateFormat.is24HourFormat(LocalContext.current),
 ) {
     val tokens = MaterialTheme.hapiTokens
-    val shape = RoundedCornerShape(6.dp)
-    // `rounded-md border bg px-3 py-2 shadow-lg`; the border takes a pixel of the box, as a CSS border does.
+    val shape = RoundedCornerShape(24.dp)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Column(
         modifier = modifier
-            .shadow(8.dp, shape, clip = false)
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .clip(shape)
-            .background(tokens.bg, shape)
+            .background(tokens.dialogBg, shape)
             .testTag("chat-quota-popover")
-            .border(1.dp, tokens.border, shape)
-            .padding(1.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .border(0.5.dp, subtleRim, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         buckets.forEach { bucket ->

@@ -345,7 +345,7 @@ private fun SectionContent(kind: StatusSectionKind, status: SessionStatusData, n
                                 Text(
                                     text = command,
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -432,7 +432,7 @@ private fun TerminalRow(command: String, secondLine: String?) {
         Text(
             text = command,
             style = MaterialTheme.typography.labelMedium,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = app.hapi.companion.ui.theme.HapiTypography.monoFamily,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

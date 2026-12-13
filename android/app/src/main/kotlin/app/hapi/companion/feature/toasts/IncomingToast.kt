@@ -15,6 +15,7 @@ internal data class IncomingToastStrings(
     /** `toast.input.title`: `{agent}` asked for input. */
     val inputTitle: String,
     val readyTitle: String,
+    val replyTitle: String,
     /** `toast.ready.body`: `{agent}` is waiting in `{session}`. */
     val readyBody: String,
     val scheduledNotSentTitle: String,
@@ -35,6 +36,7 @@ internal data class IncomingToastStrings(
 internal fun incomingToastStrings(context: Context): IncomingToastStrings = IncomingToastStrings(
     inputTitle = context.getString(R.string.toast_input_title),
     readyTitle = context.getString(R.string.toast_ready_title),
+    replyTitle = context.getString(R.string.toast_reply_title),
     readyBody = context.getString(R.string.toast_ready_body),
     scheduledNotSentTitle = context.getString(R.string.toast_scheduled_not_sent_title),
     scheduledNotSentBody = context.getString(R.string.toast_scheduled_not_sent_body),
@@ -52,7 +54,6 @@ internal fun incomingToastStrings(context: Context): IncomingToastStrings = Inco
 @Composable
 internal fun incomingToastStrings(): IncomingToastStrings = incomingToastStrings(LocalContext.current)
 
-private val INPUT_REQUEST = Regex("""^(.+)\s+needs your input$""")
 private val WAITING_IN = Regex("""^(.+)\s+is waiting in\s+(.+)$""", RegexOption.IGNORE_CASE)
 private val SCHEDULED_STUCK = Regex(
     """^(.+)\s+is waiting in\s+(.+):\s+the session could not be resumed\.\s+The hub keeps retrying\.$""",
@@ -73,9 +74,10 @@ private const val UNNAMED_MESSAGE = "A scheduled message"
 internal fun incomingToast(title: String, body: String, strings: IncomingToastStrings): Pair<String, String> {
     val normalizedTitle = title.trim()
     val normalizedBody = body.trim()
-    INPUT_REQUEST.find(normalizedTitle)?.let { return String.format(strings.inputTitle, it.groupValues[1].trim()) to normalizedBody }
+    HubToasts.inputAgent(normalizedTitle)?.let { return String.format(strings.inputTitle, it) to normalizedBody }
+    val kind = HubToasts.kindOf(normalizedTitle)
 
-    if (normalizedTitle == "Ready for input") {
+    if (kind == HubToasts.Kind.Ready) {
         val waiting = WAITING_IN.find(normalizedBody)
         if (waiting != null) {
             return strings.readyTitle to String.format(strings.readyBody, waiting.groupValues[1].trim(), waiting.groupValues[2].trim())
@@ -86,7 +88,7 @@ internal fun incomingToast(title: String, body: String, strings: IncomingToastSt
     // A scheduled message that came due on a session the hub could not resume. The hub names the
     // message (its first words in quotes, or "A scheduled message" when it has none) and the session,
     // whose name may contain a colon of its own.
-    if (normalizedTitle == "Scheduled message not sent") {
+    if (kind == HubToasts.Kind.ScheduledNotSent) {
         val stuck = SCHEDULED_STUCK.find(normalizedBody)
         if (stuck != null) {
             val message = stuck.groupValues[1].trim()
@@ -102,16 +104,16 @@ internal fun incomingToast(title: String, body: String, strings: IncomingToastSt
     // The hub goes on asking about the prompt of a task that was deleted or paused when no agent process
     // confirmed the cancel. When the process then reports that the agent took that prompt after all, the
     // user hears of it. The hub's sentence names nothing that belongs in the translated one.
-    if (normalizedTitle == "Deleted task prompt was taken") {
+    if (kind == HubToasts.Kind.DeletedTaskPromptTaken) {
         return strings.deletedTaskPromptTakenTitle to strings.deletedTaskPromptTakenBody
     }
-    if (normalizedTitle == "Paused task prompt was taken") {
+    if (kind == HubToasts.Kind.PausedTaskPromptTaken) {
         return strings.pausedTaskPromptTakenTitle to strings.pausedTaskPromptTakenBody
     }
 
-    if (normalizedTitle == "Permission Request") return strings.permissionTitle to normalizedBody
-    if (normalizedTitle == "Task completed") return strings.taskCompleted to normalizedBody
-    if (normalizedTitle == "Task failed") return strings.taskFailed to normalizedBody
+    if (kind == HubToasts.Kind.Permission) return strings.permissionTitle to normalizedBody
+    if (kind == HubToasts.Kind.TaskCompleted) return strings.taskCompleted to normalizedBody
+    if (kind == HubToasts.Kind.TaskFailed) return strings.taskFailed to normalizedBody
 
     return title to body
 }

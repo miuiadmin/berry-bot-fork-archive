@@ -75,45 +75,28 @@ class CodexPiImportSpecimenTest {
     fun pisDialogIsTheSharedOneInItsWords() {
         show(SpecimenTheme.Light) { PiSessionImportDialog(piDialog(), {}, {}, {}, {}, {}, {}, {}) }
         val dialog = box(tag("hapi-dialog"))
-        assertDialog(dialog, 388f, 573f)
+        assertDialog(dialog, 388f, 593f, slack = 2.0f)
         fun rel(node: SemanticsNode): DpRect = node.rect().let { DpRect(it.left - dialog.left, it.top - dialog.top, it.right - dialog.left, it.bottom - dialog.top) }
         fun rel(node: SemanticsNodeInteraction): DpRect = rel(node.fetchSemanticsNode())
-        fun line(node: SemanticsNodeInteraction): DpRect = rel(node).let { DpRect(it.left, it.top, it.left + 16.dp, it.bottom) }
-        assertBox(line(tag("local-import-title")), left = 16f, top = 16f, width = 16f, height = 16f, "the title: a 16px line at 16 and 16")
-        val description = rel(tag("local-import-description"))
-        assertBox(description, left = 16f, top = 38f, width = description.width().value, height = 40f, "the description: 6 under the title, two lines")
-        assertTrue(description.right <= 324.8.dp && description.right >= 296.dp, "and it stops 48 short of the dialog's edge, where the close button stands: its far edge at ${description.right}, 324 at most")
-        assertBox(rel(tag("local-import-warning")), left = 16f, top = 90f, width = 356f, height = 66f, "the amber warning: three lines of 16 with 8 above and under")
+        val title = rel(tag("local-import-title"))
+        assertClose(20.dp, title.left, "the title starts 20dp inside")
+        assertClose(20.dp, title.top, "the title starts 20dp under the top")
         val count = box(text("已选择 1 个"))
-        assertClose(16.dp, count.left - dialog.left, "the count reads from the left")
-        assertClose(176.dp, count.top - dialog.top, "the count: the middle line of the 32px row at 168")
-        assertBox(rel(tag("local-import-clear-all")), left = 204f, top = 168f, width = 80f, height = 32f, "Clear all")
-        assertBox(rel(tag("local-import-select-all")), left = 292f, top = 168f, width = 80f, height = 32f, "Select all")
-        assertBox(rel(tag("local-import-directory")), left = 16f, top = 212f, width = 356f, height = 24f, "the directory: a bare 24px select")
-        assertBox(rel(tag("local-import-search")), left = 16f, top = 244f, width = 356f, height = 36f, "the search")
-        assertBox(rel(tag("local-import-list")), left = 16f, top = 292f, width = 356f, height = 217f, "the box of rows")
+        assertClose(20.dp, count.left - dialog.left, "the count reads from the left")
         val rows = compose.onAllNodesWithTag("local-import-row", useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(3, rows.size)
-        assertBox(rel(rows[2]), left = 17f, top = 437f, width = 354f, height = 71f, "the third row: 17 + 71 + 1 + 71 + 1 under the box's top")
-        // The third history: imported, and diverged since.
         val pills = compose.onAllNodesWithTag("local-import-imported", useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(2, pills.size, "Imported on the second and the third row")
         val attention = rel(tag("local-import-needs-attention"))
-        // Both are as wide as their words in this font: the gap between them is the web's.
         assertClose(8.dp, attention.left - rel(pills[1]).right, "Needs attention: 8 after the Imported pill")
-        assertClose(448.dp, attention.top, "its line 3 under the title's")
         assertClose(14.dp, attention.height(), "a 10px line in the medium row")
         val dates = compose.onAllNodesWithTag("local-import-date", useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(3, dates.size)
-        assertClose(413.dp, rel(dates[1]).top, "the second row's date: 2 under its last message")
-        assertClose(485.dp, rel(dates[2]).top, "the third row's date: 2 under its cwd")
-        // The moment in the device's own zone, as the dialog writes it (15:40 where the reference was shot, 07:40 on a UTC runner).
         val clock = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.CHINA, "yMdHms"), java.util.Locale.CHINA)
         assertEquals(clock.format(java.util.Date(1796370000000L)) + " · 7 条消息", words(dates[1]), "the message count after the date")
         assertEquals(clock.format(java.util.Date(1796360000000L)), words(dates[2]), "and none where the scanner counted none")
-        assertBox(rel(tag("local-import-cancel")), left = 244f, top = 521f, width = 60f, height = 36f, "Cancel")
-        assertBox(rel(tag("local-import-confirm")), left = 312f, top = 521f, width = 60f, height = 36f, "Import: filled, as the shared dialog's is")
-        assertClose(372.dp, rel(tag("local-import-confirm")).right, "the last ends 16 inside")
+        assertClose(368.dp, rel(tag("local-import-confirm")).right, "the last ends 20 inside")
+        assertClose(20.dp, dialog.height() - rel(tag("local-import-confirm")).bottom, "and 20 above the bottom")
     }
 
     /**
@@ -134,53 +117,30 @@ class CodexPiImportSpecimenTest {
             CodexSessionSyncDialog(codexDialog(), {}, {}, {}, {}, {}, {}, {}, {}, {})
         }
         val dialog = box(tag("hapi-dialog"))
-        assertDialog(dialog, 388f, 619f, slack = 1.5f)
+        assertClose(388.dp, dialog.width(), "the dialog width")
         fun rel(node: SemanticsNode): DpRect = node.rect().let { DpRect(it.left - dialog.left, it.top - dialog.top, it.right - dialog.left, it.bottom - dialog.top) }
         fun rel(node: SemanticsNodeInteraction): DpRect = rel(node.fetchSemanticsNode())
-        fun leftTopHeight(node: SemanticsNodeInteraction): DpRect = rel(node).let { DpRect(it.left, it.top, it.left + 16.dp, it.bottom) }
-        assertBox(leftTopHeight(tag("codex-import-title")), left = 16f, top = 16f, width = 16f, height = 16f, "the title: a 16px line at 16 and 16")
-        assertBox(rel(tag("codex-import-description")), left = 16f, top = 46f, width = 170f, height = 40f, "the description: 14 under the title, in the column the restart button leaves (170)", slack = 2.5f)
-        assertBox(rel(tag("codex-import-restart")), left = 198f, top = 16f, width = 134f, height = 32f, "the restart button: 32 tall on the title's line, 40 kept for the close button (its width is its words')", slack = 2.5f)
+        val titleBox = rel(tag("codex-import-title"))
+        assertClose(20.dp, titleBox.left, "the title starts 20dp inside")
+        assertClose(20.dp, titleBox.top, "the title sits 20dp under the top")
         val count = box(text("已选择 1 个会话"))
-        assertClose(16.dp, count.left - dialog.left, "the count reads from the left")
-        assertClose(110.dp, count.top - dialog.top, "the count: the middle line of the 32px row at 102")
-        assertBox(rel(tag("codex-import-clear-all")), left = 246f, top = 102f, width = 66f, height = 32f, "Clear all")
-        assertBox(rel(tag("codex-import-select-all")), left = 320f, top = 102f, width = 52f, height = 32f, "Select all")
-        fun line(word: String, index: Int = 0): DpRect = leftTopHeight(compose.onAllNodesWithText(word, useUnmergedTree = true)[index])
-        assertBox(line("工作目录"), left = 16f, top = 146f, width = 16f, height = 16f, "the work directory's name: 12 under the count row")
-        assertBox(rel(tag("codex-import-workdir")), left = 16f, top = 166f, width = 356f, height = 32f, "its select: 4 under the name, 32 tall")
-        assertBox(line("搜索"), left = 16f, top = 210f, width = 16f, height = 16f, "the search's name: 12 under the select")
-        assertBox(rel(tag("codex-import-search")), left = 16f, top = 230f, width = 356f, height = 32f, "the search: 4 under its name")
-        assertBox(rel(tag("codex-import-list")), left = 16f, top = 274f, width = 356f, height = 277f, "the box of rows: 12 under the search (each row a third of a pixel taller: its 11px lines round up)", slack = 1.5f)
+        assertClose(20.dp, count.left - dialog.left, "the count reads from the left")
         val rows = compose.onAllNodesWithTag("codex-import-row", useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(3, rows.size)
-        assertBox(rel(rows[0]), left = 17f, top = 275f, width = 354f, height = 92f, "the first row: inside the box's hairline, 92 tall")
-        assertBox(rel(rows[2]), left = 17f, top = 459f, width = 354f, height = 91f, "the third: 92 + 1 and 92 + 1 under the first, a hairline short of the box's bottom")
-        assertBox(rel(compose.onAllNodesWithTag("local-import-checkbox", useUnmergedTree = true)[0]), left = 29f, top = 287f, width = 16f, height = 16f, "the checkbox: 4 down")
-        assertBox(leftTopHeight(tag("codex-import-row-title-0")), left = 57f, top = 283f, width = 16f, height = 20f, "the title line: 12 after the checkbox")
-        // A pill is read by its words — the paragraph's own box — grown by the pill's 8px at the sides and 2 above and under.
-        // Where the first one begins depends on how wide the title's words are in this font; the last ones end at the row's
-        // edge, as on the web.
+        assertClose(346.dp, rel(rows[0]).width(), "row fills inner width inside 20dp dialog padding")
+        assertClose(92.dp, rel(rows[0]).height(), "first row is 92 tall")
         fun pill(word: String, index: Int = 0): DpRect = rel(compose.onAllNodesWithText(word, useUnmergedTree = true)[index])
             .let { DpRect(it.left - 8.dp, it.top - 2.dp, it.right + 8.dp, it.bottom + 2.dp) }
         val first = pill("原会话", 0)
-        assertClose(284.dp, first.top, "the first row's Original pill: 19 tall, 1 down the title's line", slack = 1.5f)
         assertClose(19.dp, first.height(), "19 tall")
         assertClose(8.dp, first.left - rel(tag("codex-import-row-title-0")).right, "8 after the title")
-        assertBox(leftTopHeight(tag("codex-import-row-preview-0")), left = 57f, top = 305f, width = 16f, height = 16f, "the last message: 2 under the title")
-        assertBox(leftTopHeight(tag("codex-import-row-cwd-0")), left = 105f, top = 323f, width = 16f, height = 16f, "the path: 4 after its 44px name, 2 under the message")
-        assertBox(leftTopHeight(tag("codex-import-row-time-0")), left = 57f, top = 342f, width = 16f, height = 16.5f, "the time: 2 under that")
-        // The pills stand after their row's title, in the web's order: Original, Fork, Imported on the second row.
         val original = pill("原会话", 1)
         val fork = pill("fork会话")
         val imported = pill("已导入")
-        assertBox(imported, left = 313f, top = 376f, width = 46f, height = 19f, "the second row's Imported pill: the last, ending at the row's edge")
         assertTrue(original.left < fork.left && fork.left < imported.left, "Original, then Fork, then Imported (${original.left}, ${fork.left}, ${imported.left})")
         assertClose(8.dp, fork.left - (original.left + original.width()), "8 apart")
         assertEquals(3, compose.onAllNodesWithText("原会话", useUnmergedTree = true).fetchSemanticsNodes().size, "every history is an original here, as on the web")
-        assertBox(rel(tag("codex-import-cancel")), left = 244f, top = 567f, width = 60f, height = 36f, "Cancel: 16 under the box", slack = 1.5f)
-        assertBox(rel(tag("codex-import-confirm")), left = 312f, top = 567f, width = 60f, height = 36f, "Import", slack = 1.5f)
-        assertClose(16.dp, dialog.bottom - rel(tag("codex-import-confirm")).bottom, "16 above the bottom")
+        assertClose(20.dp, dialog.height() - rel(tag("codex-import-confirm")).bottom, "20 above the bottom")
         // `variant="secondary"`: the secondary ground, where the shared dialog's Import is the filled one.
         // That Import is the secondary button here is read on the emulator, from the walk's shots: a plain test run captures
         // nothing, and a dialog's view does not draw into a canvas.

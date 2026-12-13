@@ -273,14 +273,13 @@ class CodeSpecimenTest {
         near(row.bottom + 8.dp, header.top, "the code block 8px under the row")
         near(row.left, header.left, "as wide as the row")
         near(row.right, header.right, "as wide as the row")
-        // P7c: the header keeps 10px above and below its label instead of the
-        // browser's 8 — a 32.5dp strip is a squeeze on a phone, and its own line
-        // box no longer reads as separated from the code under it.
-        near(10.dp * 2 + 16.5.dp, header.h(), "a 16.5px label with 10px above and below: no buttons to make it taller")
+        // Paseo compact header bar: 6dp top/bottom around the plain 16dp label (no nested badge pill),
+        // followed by a crisp 0.5dp divider before the code body.
+        near(6.dp * 2 + 16.dp, header.h(), "a compact 16px header label with 6px above and below")
         val label = text("TERMINAL OUTPUT")
-        near(header.left + 22.dp, label.left, "the label 22px in")
+        near(header.left + 12.dp, label.left, "the plain label sits 12px in")
         near(header.midY(), label.midY(), "the label on the header's middle")
-        near(header.bottom, body.top, "the body straight under the header")
+        near(header.bottom + 0.5.dp, body.top, "the body sits under the 0.5dp header divider")
         near(14.dp + 16.dp * 10 + 14.dp, body.h(), "ten lines of the output, 14px above and below")
         near(body.bottom + 12.dp, card.bottom, "12px under the body")
         near(header.left, gutter.left, "the gutter starts at the block's edge")
@@ -309,29 +308,29 @@ class CodeSpecimenTest {
             Box(Modifier.fillMaxSize().padding(12.dp)) { CliOutputBlockView(long("k1", 30)) }
         }
         compose.waitForIdle()
-        // 34 lines: the card is cut at 220, the note 8px above the cut.
+        // 34 lines: the card is cut at 220, the note pill 8px above the cut.
         near(220.dp, tag("code-body").h(), "the preview's height")
         val note = tag("code-truncated")
         near(tag("code-body").bottom - 8.dp, note.bottom, "the note 8px above the cut")
-        near(19.dp, note.h(), "10px text in a 15px line, 2px above and below")
+        near(24.dp, note.h(), "11px text in a 16px line, 4px above and below")
         compose.onNodeWithTag("cli-output-card").performClick()
 
         val dialog = one(hasTestTag("hapi-dialog"))
         fun inDialog(matcher: SemanticsMatcher): DpRect =
             compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().single { it.root == dialog.root }.rect()
         val box = dialog.rect()
-        near(14.dp, box.left, "as wide as the screen less 14px at either side")
+        near(20.dp, box.left, "as wide as the screen less 20px at either side")
         val title = inDialog(hasText("long"))
-        near(16.dp, title.top - box.top, "the title 16px under the top")
+        near(20.dp, title.top - box.top, "the title 20px under the top")
         val header = inDialog(hasTestTag("code-header"))
-        near(title.bottom + 12.dp, header.top, "the code 12px under the title")
-        near(16.dp, box.right - header.right, "16px inside the box")
-        near(10.dp * 2 + 22.dp, header.h(), "a 16.5px label between two 22px buttons, 10px above and below")
+        near(title.bottom + 14.dp, header.top, "the code 14px under the title")
+        near(20.dp, box.right - header.right, "20px inside the box")
+        near(6.dp * 2 + 22.dp, header.h(), "22px header actions with 6px above and below")
         val copy = inDialog(hasContentDescription(strings.getString(R.string.chat_copy_full_content)))
         near(header.right - 10.dp, copy.right, "the copy button at the header's end")
         val body = inDialog(hasTestTag("code-body"))
         near(14.dp + 16.dp * 34 + 14.dp, body.h(), "the whole output: 34 lines, not cut")
-        near(16.dp, box.bottom - body.bottom, "16px under the body, and no row of buttons")
+        near(20.dp, box.bottom - body.bottom, "20px under the body, and no row of buttons")
         compose.onNodeWithTag("hapi-dialog-close").performClick()
         assertTrue(compose.onAllNodesWithTag("hapi-dialog").fetchSemanticsNodes().isEmpty(), "closed")
     }

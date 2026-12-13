@@ -1,17 +1,37 @@
 package app.hapi.companion.feature.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,7 +40,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -29,10 +51,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.components.rememberReducedMotion
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.catalog.PermissionModeTone
 
@@ -201,61 +227,136 @@ internal fun ModelPickerRows(
         }
     }
 
+    val tokens = MaterialTheme.hapiTokens
+    val reducedMotion = rememberReducedMotion()
     if (long) {
         OutlinedTextField(
             value = filter,
             onValueChange = { filter = it },
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp).testTag(MODEL_PICKER_FILTER_TAG),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = 6.dp)
+                .testTag(MODEL_PICKER_FILTER_TAG),
             singleLine = true,
+            shape = BerryDesign.ControlShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = BerryDesign.groupedCanvas(tokens),
+                unfocusedContainerColor = BerryDesign.groupedCanvas(tokens),
+                focusedBorderColor = tokens.link.copy(alpha = 0.7f),
+                unfocusedBorderColor = BerryDesign.whisperRim(tokens),
+            ),
             placeholder = { Text(stringResource(R.string.chat_config_model_filter_placeholder)) },
             leadingIcon = {
                 Icon(
                     Icons.Default.Search,
                     contentDescription = stringResource(R.string.chat_config_model_filter_placeholder),
+                    tint = tokens.hint,
                 )
             },
         )
     }
 
-    shown.forEachIndexed { index, option ->
-        // Each gateway's rows sit under its name.
-        val group = option.group
-        if (group != null && group != shown.getOrNull(index - 1)?.group) {
-            val away = unreachable[group]
-            if (away != null || long) {
-                ModelGatewayHeading(
-                    name = group,
-                    // What every greyed row of the group says ("that machine is offline"), else that the gateway cannot be
-                    // reached; or, for a gateway that can be used, how many models are under it — so that a folded one says
-                    // what it holds.
-                    note = if (away != null) {
-                        val reason = away.reason
-                        if (reason != null) {
-                            stringResource(R.string.chat_config_gateway_unreachable_reason, gatewayReason(reason), away.count)
-                        } else {
-                            stringResource(R.string.chat_config_gateway_unreachable, away.count)
-                        }
-                    } else {
-                        pluralStringResource(R.plurals.chat_config_gateway_models, sizes[group] ?: 0, sizes[group] ?: 0)
-                    },
-                    expanded = !isFolded(group),
-                    onToggle = { toggle(group, isFolded(group)) },
-                )
-            } else {
-                GroupTitle(group)
-            }
+    // Partition adjacent options into standalone rows (`group == null`) and
+    // Berry Design grouped accordion cards (`group != null`).
+    val segments = mutableListOf<Pair<String?, MutableList<CatalogOption>>>()
+    for (option in shown) {
+        val last = segments.lastOrNull()
+        if (last != null && last.first == option.group) {
+            last.second.add(option)
+        } else {
+            segments.add(option.group to mutableListOf(option))
         }
-        if (group == null || !isFolded(group)) {
-            OptionRow(
-                label = option.label,
-                selected = isSelected(option),
-                enabled = pickEnabled(option),
-                // Why a row the machine cannot use is greyed out, in the page's words (one that only waits — while a
-                // choice is being sent — says nothing).
-                reason = if (option.enabled) null else disabledReason(option),
-                onClick = { onPick(option) },
-                modifier = Modifier.testTag(MODEL_PICKER_ROW_TAG),
-            )
+    }
+
+    val groupCardShape = RoundedCornerShape(18.dp)
+    val groupCardBg = if (tokens.isDark) Color.White.copy(alpha = 0.045f) else BerryDesign.groupedCanvas(tokens)
+    val groupCardRim = BerryDesign.whisperRim(tokens)
+
+    segments.forEach { (group, groupOptions) ->
+        if (group == null) {
+            groupOptions.forEach { option ->
+                OptionRow(
+                    label = option.label,
+                    selected = isSelected(option),
+                    enabled = pickEnabled(option),
+                    reason = if (option.enabled) null else disabledReason(option),
+                    onClick = { onPick(option) },
+                    modifier = Modifier.testTag(MODEL_PICKER_ROW_TAG),
+                )
+            }
+        } else {
+            val away = unreachable[group]
+            val collapsible = away != null || long
+            val expanded = !collapsible || !isFolded(group)
+            val note = if (away != null) {
+                val reason = away.reason
+                if (reason != null) {
+                    stringResource(R.string.chat_config_gateway_unreachable_reason, gatewayReason(reason), away.count)
+                } else {
+                    stringResource(R.string.chat_config_gateway_unreachable, away.count)
+                }
+            } else {
+                pluralStringResource(R.plurals.chat_config_gateway_models, sizes[group] ?: groupOptions.size, sizes[group] ?: groupOptions.size)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .clip(groupCardShape)
+                    .background(groupCardBg, groupCardShape)
+                    .border(0.5.dp, groupCardRim, groupCardShape),
+            ) {
+                if (collapsible) {
+                    ModelGatewayHeading(
+                        name = group,
+                        note = note,
+                        expanded = expanded,
+                        unreachable = away != null,
+                        onToggle = { toggle(group, isFolded(group)) },
+                    )
+                } else {
+                    GroupTitle(text = group, note = note)
+                }
+
+                val rowsBody: @Composable () -> Unit = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = BerryDesign.insetDivider(tokens),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                        groupOptions.forEach { option ->
+                            OptionRow(
+                                label = option.label,
+                                selected = isSelected(option),
+                                enabled = pickEnabled(option),
+                                reason = if (option.enabled) null else disabledReason(option),
+                                onClick = { onPick(option) },
+                                modifier = Modifier.testTag(MODEL_PICKER_ROW_TAG),
+                            )
+                        }
+                    }
+                }
+
+                if (!collapsible || reducedMotion) {
+                    if (expanded) rowsBody()
+                } else {
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = expandVertically(
+                            animationSpec = BerryDesign.iosOverlaySpring(dampingRatio = 0.84f, stiffness = 420f),
+                        ) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(120)),
+                    ) {
+                        rowsBody()
+                    }
+                }
+            }
         }
     }
     if (filtering && shown.isEmpty()) {
@@ -269,62 +370,132 @@ internal fun ModelPickerRows(
 }
 
 /**
- * A gateway's name over its rows when the list can be folded (web
- * `sticky top-0 z-10 flex w-full items-center justify-between px-3 pt-2 pb-0.5
- * text-xs font-medium text-[var(--app-hint)]`): a button that folds and opens
- * them, saying what is under it, with the chevron turned once it is open.
+ * Berry Design collapsible gateway accordion header: generous 48dp touch target,
+ * rounded press highlight, crisp SemiBold title, subtle count/status pill, and
+ * smoothly rotating chevron inside a soft circular chip.
  */
 @Composable
-private fun ModelGatewayHeading(name: String, note: String, expanded: Boolean, onToggle: () -> Unit) {
+private fun ModelGatewayHeading(
+    name: String,
+    note: String,
+    expanded: Boolean,
+    unreachable: Boolean = false,
+    onToggle: () -> Unit,
+) {
+    val tokens = MaterialTheme.hapiTokens
+    val reducedMotion = rememberReducedMotion()
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = if (reducedMotion) snap() else BerryDesign.iosOverlaySpring(dampingRatio = 0.82f, stiffness = 460f),
+        label = "model-gateway-chevron",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable(role = Role.Button, onClick = onToggle)
-            .padding(start = 12.dp, top = 8.dp, bottom = 2.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag(MODEL_PICKER_GATEWAY_TAG),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = name,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.hapi.hint,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = if (unreachable) tokens.hint else tokens.fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f),
         )
-        Text(
-            text = note,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.hapi.hint,
-            modifier = Modifier.padding(start = 8.dp),
-        )
-        Icon(
-            imageVector = HapiIcons.Chevron,
-            contentDescription = null,
-            tint = MaterialTheme.hapi.hint,
-            modifier = Modifier.padding(horizontal = 8.dp).size(16.dp).rotate(if (expanded) 90f else 0f),
-        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(BerryDesign.badgeFill(tokens))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = tokens.hint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(BerryDesign.iconChipFill(tokens)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = HapiIcons.Chevron,
+                contentDescription = null,
+                tint = tokens.fg.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .size(14.dp)
+                    .rotate(chevronRotation),
+            )
+        }
     }
 }
 
-/** A gateway's name over its rows, for a list too short to fold (web `px-3 pt-2 pb-0.5 text-xs font-medium text-[var(--app-hint)]`). */
+/** Berry Design non-collapsible gateway header for compact model lists. */
 @Composable
-internal fun GroupTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.hapi.hint,
-        maxLines = 1,
-        modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
-    )
+internal fun GroupTitle(text: String, note: String? = null) {
+    val tokens = MaterialTheme.hapiTokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = tokens.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (note != null) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(BerryDesign.badgeFill(tokens))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = tokens.hint,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }
 
 /**
- * One choosing row. One that is not [enabled] — a model the hub's catalog
- * says this machine cannot use — cannot be picked, is drawn at half strength
- * (the web's `opacity-50`) and has [reason] beside its label.
+ * Berry Design rounded option row: clips press ripple strictly to `14.dp`
+ * (`BerryDesign.ControlShape`) BEFORE `.selectable(...)` so pressing never
+ * renders a sharp rectangle. Selected rows receive a soft tinted card fill
+ * and crisp circular checkmark indicator.
  */
 @Composable
 internal fun OptionRow(
@@ -336,34 +507,78 @@ internal fun OptionRow(
     reason: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val tokens = MaterialTheme.hapiTokens
+    val accent = when (tone) {
+        PermissionModeTone.Danger -> MaterialTheme.colorScheme.error
+        PermissionModeTone.Warning -> MaterialTheme.colorScheme.tertiary
+        else -> tokens.link
+    }
+    val selectedFill = if (selected) {
+        accent.copy(alpha = if (tokens.isDark) 0.16f else 0.09f)
+    } else {
+        Color.Transparent
+    }
+    val selectedBorder = if (selected) {
+        accent.copy(alpha = if (tokens.isDark) 0.30f else 0.20f)
+    } else {
+        Color.Transparent
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            // Half strength while disabled: one layer that is always there and only changes its alpha.
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .selectable(selected = selected, enabled = enabled, onClick = onClick)
-            .padding(vertical = 6.dp),
+            .clip(BerryDesign.ControlShape)
+            .background(selectedFill, BerryDesign.ControlShape)
+            .then(
+                if (selected) Modifier.border(0.5.dp, selectedBorder, BerryDesign.ControlShape)
+                else Modifier,
+            )
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = null)
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .then(
+                    if (selected) {
+                        Modifier.background(accent, CircleShape)
+                    } else {
+                        Modifier.border(1.5.dp, tokens.hint.copy(alpha = 0.45f), CircleShape)
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 14.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
             color = when (tone) {
                 PermissionModeTone.Danger -> MaterialTheme.colorScheme.error
                 PermissionModeTone.Warning -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.onSurface
+                else -> tokens.fg
             },
-            modifier = Modifier
-                .padding(start = 8.dp)
-                .weight(1f, fill = false),
+            modifier = Modifier.weight(1f),
         )
         if (reason != null) {
             Text(
                 text = reason,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.hapi.hint,
-                modifier = Modifier.padding(start = 12.dp),
+                modifier = Modifier.padding(start = 10.dp),
             )
         }
     }

@@ -20,6 +20,8 @@ plugins {
 // without it — Firebase then never initializes and PushBinding reports push as
 // unavailable, so every push code path no-ops cleanly.
 val officialBuild = providers.gradleProperty("hapiOfficialBuild").map(String::toBooleanStrict).orElse(false).get()
+val localCandidate = providers.gradleProperty("hapiLocalCandidate").map(String::toBooleanStrict).orElse(false).get()
+require(!localCandidate || !officialBuild) { "A local candidate cannot be an official build" }
 val googleServicesFile = file("google-services.json")
 if (officialBuild) {
     require(googleServicesFile.isFile) { "Official builds require app/google-services.json" }
@@ -32,10 +34,10 @@ if (officialBuild) {
     require(clients?.any { client ->
         val info = (client as? Map<*, *>)?.get("client_info") as? Map<*, *>
         val android = info?.get("android_client_info") as? Map<*, *>
-        android?.get("package_name") == "run.hapi.companion"
-    } == true) { "Official Firebase configuration must include run.hapi.companion" }
+        android?.get("package_name") == "com.berry.hapi"
+    } == true) { "Official Firebase configuration must include com.berry.hapi" }
 }
-if (googleServicesFile.exists()) {
+if (!localCandidate && googleServicesFile.exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -52,7 +54,7 @@ if (googleServicesFile.exists()) {
 // All unset → release builds unsigned; the repo needs no secrets to build.
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    if (!localCandidate && file.exists()) file.inputStream().use { load(it) }
 }
 
 fun signingSecret(property: String, env: String): String? =
@@ -60,7 +62,7 @@ fun signingSecret(property: String, env: String): String? =
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
         ?: localProperties.getProperty(property)?.takeIf { it.isNotBlank() }
 
-val uploadKeystorePath = signingSecret("hapiUploadKeystore", "HAPI_UPLOAD_KEYSTORE")
+val uploadKeystorePath = if (localCandidate) null else signingSecret("hapiUploadKeystore", "HAPI_UPLOAD_KEYSTORE")
     ?.replaceFirst(Regex("^~"), System.getProperty("user.home"))
 
 if (officialBuild) {
@@ -70,10 +72,9 @@ if (officialBuild) {
     }
 }
 
-// versionCode = number of commits reachable from HEAD. Official builds run
-// from main only, so it increases monotonically with no manual bookkeeping.
-// A shallow clone undercounts, so official builds require full history;
-// local builds without git (e.g. a source tarball) fall back to 1.
+// Local builds without a version override use commits reachable from HEAD.
+// Keep the full-history guard on the official path so a fallback cannot use
+// an undercounted shallow checkout. Release automation passes an explicit code.
 fun git(vararg args: String): String? = runCatching {
     val exec = providers.exec {
         commandLine("git", *args)
@@ -91,12 +92,24 @@ if (officialBuild) {
     }
 }
 
+val hapiVersionCode = providers.gradleProperty("hapiVersionCode").orNull
+val berryVersionCode = providers.gradleProperty("berryVersionCode").orNull
+if (officialBuild) require(hapiVersionCode != null) { "Official builds require -PhapiVersionCode" }
+require(hapiVersionCode == null || berryVersionCode == null || hapiVersionCode == berryVersionCode) {
+    "hapiVersionCode and berryVersionCode disagree; pass a single explicit version code"
+}
+val chosenVersionCode = (hapiVersionCode ?: berryVersionCode)?.let { raw ->
+    val code = raw.toIntOrNull()
+    require(code != null && code in 1..2_100_000_000) { "Android versionCode must be an integer between 1 and 2100000000" }
+    code
+} ?: gitCommitCount ?: 1
+
 android {
     namespace = "app.hapi.companion"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "run.hapi.companion"
+        applicationId = "com.berry.hapi"
         minSdk = 26
         targetSdk = 36
         // Berry releases carry an epoch-second code, independent of the
@@ -106,10 +119,16 @@ android {
             .map(String::toInt)
             .orElse(gitCommitCount ?: 1)
             .get()
-        // Berry version = <our semver>-<upstream release it tracks>.
+        // Berry version = <our semver>-<upstream release it tracks>. Preview
+        // builds pass berryVersionName; both set at once must agree.
         versionName = providers.gradleProperty("berryVersionName")
-            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack"))
+            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.16-v29.270-stack"))
             .get()
+        val hapiVersionName = providers.gradleProperty("hapiVersionName").orNull
+        val berryVersionName = providers.gradleProperty("berryVersionName").orNull
+        if (hapiVersionName != null && berryVersionName != null && hapiVersionName != berryVersionName) {
+            throw GradleException("hapiVersionName and berryVersionName disagree; pass a single explicit version name")
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -126,6 +145,22 @@ android {
     }
 
     buildTypes {
+        // Release-type connected tests run in the app's own process, but the
+        // androidTest APK keeps unminified references to runtime classes such
+        // as kotlin.LazyKt. R8 renames or removes those facades in the main
+        // APK, so a release-type instrumented run crashes at startup with
+        // NoClassDefFoundError. Official connected tests therefore use the
+        // debug app (the workflow's own choice); profile keeps the previous
+        // explicit opt-in, and any release-type test run is refused here
+        // rather than crashing on the device.
+        // The guard lives at configuration time, so it must read the property
+        // directly (testBuildType is not yet assigned here).
+        if (providers.gradleProperty("hapiTestBuildType").orElse("debug").get() == "release") {
+            throw GradleException(
+                "Connected tests against the minified release build are not supported; " +
+                    "use the default debug test build or -PhapiTestBuildType=profile",
+            )
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -144,6 +179,14 @@ android {
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
+        }
+        if (localCandidate) create("candidate") {
+            initWith(getByName("profile"))
+            applicationIdSuffix = ".candidate"
+            if ("release" !in matchingFallbacks) matchingFallbacks += "release"
+            // Coexist with the installed app without intercepting its pairing links.
+            manifestPlaceholders["hapiAppLabel"] = "HAPI Chat Preview"
+            manifestPlaceholders["hapiPairingScheme"] = "hapicompanion-candidate"
         }
     }
 
@@ -217,6 +260,7 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.recyclerview)
     // Per-app locales (B-M5a): AppCompatActivity + setApplicationLocales
     // (autoStoreLocales service is declared in the manifest).
     implementation(libs.androidx.appcompat)
@@ -273,6 +317,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     add("profileImplementation", libs.androidx.compose.ui.test.manifest)
+    if (localCandidate) add("candidateImplementation", libs.androidx.compose.ui.test.manifest)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.runner)

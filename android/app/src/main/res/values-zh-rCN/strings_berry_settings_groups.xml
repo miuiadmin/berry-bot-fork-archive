@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_hub_group_general">账号与通用</string>
+    <string name="settings_hub_group_appearance">外观与体验</string>
+    <string name="settings_hub_group_devices">设备与模型</string>
+    <string name="settings_hub_group_data">数据与关于</string>
+</resources>

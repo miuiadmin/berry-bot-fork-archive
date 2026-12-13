@@ -33,6 +33,7 @@ import app.hapi.protocol.wire.PrChipDisplayProfile
 import app.hapi.protocol.wire.SessionListOrder
 import app.hapi.protocol.wire.SessionListSort
 import app.hapi.protocol.wire.SessionSummary
+import app.hapi.protocol.wire.UpdateBotRequest
 import app.hapi.protocol.wire.sortSessionSummaries
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
@@ -392,6 +393,8 @@ data class SessionListUiState(
      * operator's opinion about the saved one.
      */
     val isFiltering: Boolean = false,
+    /** Persisted collapse state for the top Bots section (forced open while filtering). */
+    val botsCollapsed: Boolean = false,
 ) {
     val hasMachineFilters: Boolean get() = machineFilters.size >= 2
     /** The "All" chip's count: every session the machine choices were derived from. */
@@ -549,6 +552,13 @@ const val CONNECTION_REVEAL_MS: Long = 2_000
  * stores. Navigation hosts it behind a per-hub lifecycle holder built from
  * `HubGraph`; the screen calls [start]/[stop] with its composition.
  */
+/** In-memory scroll memory for [SessionListScreen] surviving HOME -> CHAT -> HOME on the root store owner. */
+internal data class SavedSessionListScroll(
+    val index: Int,
+    val offset: Int,
+    val anchors: List<Pair<Any, Int>>,
+)
+
 /** One list-owned fork request, retained while tapping confirm or refreshing a stale boundary. */
 internal data class SessionListForkUi(
     val sessionId: String,
@@ -669,6 +679,8 @@ class SessionListViewModel(
      * record that may be erased) and [nowMillis] for everything that only *ages*.
      */
     fun hubNowMillis(): Long? = hubNowMs()
+
+    internal var savedScroll: SavedSessionListScroll? = null
 
     private val machineFilter = MutableStateFlow<String?>(null)
     private val statusFilter = MutableStateFlow(SessionListStatus.All)
@@ -1860,6 +1872,15 @@ class SessionListViewModel(
      */
     fun setSectionCollapsed(kind: SessionSectionKind, collapsed: Boolean) {
         val fold = SessionSectionFold.of(kind) ?: return
+        setSectionFold(fold, collapsed)
+    }
+
+    /** Bots section header tap: flip and persist its hub-scoped fold. */
+    fun setBotsSectionCollapsed(collapsed: Boolean) {
+        setSectionFold(SessionSectionFold.BOTS, collapsed)
+    }
+
+    private fun setSectionFold(fold: SessionSectionFold, collapsed: Boolean) {
         if (uiState.value.isFiltering) return
         sectionFolds.value = sectionFolds.value + (fold to collapsed)
         val prefs = groupCollapsePrefs ?: return
@@ -2479,9 +2500,15 @@ class SessionListViewModel(
         runOnScope(scope) { sessionStore.removePrimaryExternalRef(sessionId) }
     }
 
+    val botCreationAvailable: Boolean
+        get() = botStore != null && botAgentAvailability != null
+
     fun refreshBots() {
         botStore?.refreshNow()
     }
+
+    suspend fun toggleBotPaused(botId: String, paused: Boolean): BotSummary =
+        botStore?.updateBot(botId, UpdateBotRequest(paused = paused)) ?: error("bots not wired")
 
     suspend fun archiveBot(botId: String) {
         botStore?.archiveBot(botId) ?: error("bots not wired")
@@ -2963,6 +2990,7 @@ class SessionListViewModel(
             pinInProgressMode = pinInProgressMode,
             grouped = grouped,
             isFiltering = filtering,
+            botsCollapsed = sectionCollapsed(SessionSectionFold.BOTS, sectionFolds, filtering),
             unreadCount = SessionBadgeCounter.count(sessions, lastSeen),
             titleSuggestionAvailable = titleSuggestionAvailable,
             isRefreshing = isRefreshing,

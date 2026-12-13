@@ -1,0 +1,4 @@
+<resources>
+    <string name="floating_toast_open_chat">Open conversation</string>
+    <string name="floating_toast_dismiss">Dismiss notification</string>
+</resources>

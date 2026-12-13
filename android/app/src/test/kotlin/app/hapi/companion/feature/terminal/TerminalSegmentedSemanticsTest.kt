@@ -4,11 +4,13 @@ import android.app.Application
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import app.hapi.companion.ui.theme.HapiTheme
@@ -20,9 +22,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The terminal's two segmented controls (web `terminal.tsx:695-705` the input mode, `788-798` the
- * direct key pages, both `aria-pressed` buttons of a `role="group"`): here each option is a tab of
- * its group, so a reader hears what it is and which one is showing — the filled look says neither.
+ * The terminal's segmented controls (input mode + direct key pages inside the
+ * expandable drawer) carry Tab semantics, and sticky Ctrl/Alt carry Switch
+ * semantics with ToggleableState.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -55,19 +57,21 @@ class TerminalSegmentedSemanticsTest {
     @Test
     fun `the input mode's options are tabs, and only the showing one is selected`() {
         mount()
+        compose.onNodeWithTag("terminal-drawer-toggle").performClick()
+        compose.waitForIdle()
+        assertTab("Direct", selected = true)
+        assertTab("Command", selected = false)
+
+        compose.onNodeWithText("Command").performClick()
+        compose.waitForIdle()
         assertTab("Command", selected = true)
         assertTab("Direct", selected = false)
-
-        compose.onNodeWithText("Direct").performClick()
-        compose.waitForIdle()
-        assertTab("Command", selected = false)
-        assertTab("Direct", selected = true)
     }
 
     @Test
     fun `the direct key pages are tabs, and the chosen page is the selected one`() {
         mount()
-        compose.onNodeWithText("Direct").performClick()
+        compose.onNodeWithTag("terminal-drawer-toggle").performClick()
         compose.waitForIdle()
         assertTab("Control", selected = true)
         assertTab("Navigation", selected = false)
@@ -78,5 +82,30 @@ class TerminalSegmentedSemanticsTest {
         compose.waitForIdle()
         assertTab("Control", selected = false)
         assertTab("Shell", selected = true)
+    }
+
+    @Test
+    fun `sticky Ctrl and Alt keys expose Switch role and ToggleableState`() {
+        mount()
+        compose.onNodeWithTag("terminal-key-ctrl")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+        compose.onNodeWithTag("terminal-key-alt")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+
+        compose.onNodeWithTag("terminal-key-ctrl").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("terminal-key-ctrl")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
+        compose.onNodeWithTag("terminal-modifier-chip").assertExists()
+
+        // Toggling Alt clears Ctrl (mutually exclusive sticky modifiers).
+        compose.onNodeWithTag("terminal-key-alt").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("terminal-key-ctrl")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+        compose.onNodeWithTag("terminal-key-alt")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
     }
 }

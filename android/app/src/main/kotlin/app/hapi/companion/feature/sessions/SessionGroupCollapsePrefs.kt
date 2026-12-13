@@ -10,22 +10,25 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * The two list sections above the directory groups that fold, and the stored
+ * The list sections outside the directory groups that fold, and the stored
  * key each one answers to (web `hapi.closed-sections.v1`). `PINNED` holds the
- * sessions pinned everywhere, `IN_PROGRESS` the floating work section — both
- * are sections of their own, not directories, so they need keys that can never
- * collide with a group key (`machineId::directory`).
+ * sessions pinned everywhere, `IN_PROGRESS` the floating work section, and
+ * `BOTS` the top bots section — all are sections of their own, not
+ * directories, so they need keys that can never collide with a group key
+ * (`machineId::directory`).
  */
 enum class SessionSectionFold(val storedKey: String) {
     PINNED("pinned"),
     IN_PROGRESS("in-progress"),
+    BOTS("bots"),
     ;
 
-    /** The section kind this fold stands for. */
-    val kind: SessionSectionKind
+    /** The session section kind this fold stands for, or null for standalone sections such as Bots. */
+    val kind: SessionSectionKind?
         get() = when (this) {
             PINNED -> SessionSectionKind.PINNED
             IN_PROGRESS -> SessionSectionKind.IN_PROGRESS
+            BOTS -> null
         }
 
     companion object {

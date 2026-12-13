@@ -24,6 +24,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import java.util.Locale
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.testTag
+import app.hapi.companion.ui.components.rememberFullTextCopy
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +43,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -53,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
@@ -83,15 +96,12 @@ import app.hapi.companion.ui.components.HapiSquareGlyph
 import app.hapi.companion.ui.theme.HapiExtendedColors
 import app.hapi.companion.ui.theme.LocalHapiTypeStyles
 import app.hapi.companion.ui.theme.hapi
-import coil.imageLoader
 import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.HrefPolicy
 import app.hapi.protocol.markdown.MarkdownTransforms
 import app.hapi.protocol.markdown.MathBlockNode
 import app.hapi.protocol.markdown.MathInlineNode
 import app.hapi.protocol.markdown.SessionPathLinks
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableCell
@@ -136,6 +146,7 @@ import app.hapi.companion.feature.chat.blocks.LocalSearchMatch
 import app.hapi.companion.feature.chat.blocks.LocalSearchWordAnchor
 import app.hapi.companion.feature.chat.blocks.highlightSearchMatches
 import app.hapi.companion.feature.chat.blocks.withRainbowWords
+import app.hapi.companion.ui.theme.HapiTokenSet
 import app.hapi.companion.ui.theme.hapiTokens
 
 // ── Link handling ────────────────────────────────────────────────────────────
@@ -223,91 +234,69 @@ internal val LocalMarkdownStreaming = staticCompositionLocalOf { MarkdownStreami
  */
 @Composable
 fun Markdown(text: String, modifier: Modifier = Modifier, preserveSoftBreaks: Boolean = false) {
-    // The prompt surface ([preserveSoftBreaks]) parses inline even where a cache
-    // is provided: the cache resolves on a background dispatcher and paints the
-    // previous revision until it lands, which for a prompt would flash its own
-    // `**` markers in the bubble for a frame. Agent prose is the streaming text
-    // and keeps the cache.
-    val cache = LocalMarkdownRenderCache.current.takeUnless { preserveSoftBreaks }
-    // A live revision is parsed but not published ([MarkdownRenderCache]): the
-    // settled rows around it keep their slots instead of being evicted by the
-    // hundreds of documents one streaming message produces.
-    val streamingNow = LocalMarkdownStreaming.current.isStreaming
-    val parsed = if (cache == null) {
-        remember(text) { prepareDocument(text) }
-    } else {
-        // Ready hits have no placeholder frame when a LazyColumn cell returns,
-        // and cost no parse: the producer below answers from the cache for them.
-        // A miss retains the previous revision until background parsing settles.
-        val ready = cache.cached(text)
-        val prepared by produceState(ready, text, cache, streamingNow) {
-            value = cache.cached(text)
-                ?: withContext(Dispatchers.Default) { cache.document(text, publish = !streamingNow) }
+    val streamingNow = !preserveSoftBreaks && LocalMarkdownStreaming.current.isStreaming
+    MarkdownDocument(text, rememberMarkdownDocument(text, preserveSoftBreaks, streamingNow), modifier, preserveSoftBreaks)
+}
+
+/** Keep preparation and display separable so neighboring prose pieces can space their visible trees. */
+@Composable
+internal fun rememberMarkdownDocument(
+    text: String,
+    preserveSoftBreaks: Boolean = false,
+    streamingNow: Boolean = false,
+): ParsedMarkdown? {
+    // Soft line breaks change rendering, not the parsed tree. The chat cache
+    // works for prompts too. Keep the previous document only on the assistant
+    // path: a prompt revision must show its own readable text on a cache miss.
+    val cache = LocalMarkdownRenderCache.current
+    val document = key(if (preserveSoftBreaks) text else null, cache) {
+        if (cache == null) {
+            remember(text) { prepareDocument(text) }
+        } else {
+            // The producer never parses on this thread: a miss joins the
+            // cache's bounded queue — one flight per source, capped parse
+            // concurrency, a cancellable wait — and the row keeps the previous
+            // revision (or its own readable text) until the parse lands. A
+            // source past the parse budget answers null and stays plain text:
+            // its own words, unshortened.
+            val ready = cache.cached(text)
+            val prepared by produceState<PreparedMarkdownRevision?>(null, text, cache, streamingNow) {
+                val previous = value?.takeIf { it.source == text }
+                val exact = cache.cached(text) ?: when {
+                    previous != null && !streamingNow -> cache.retainPrepared(previous)
+                    previous != null -> previous.document
+                    else -> cache.documentQueued(text, publish = !streamingNow)
+                }
+                value = exact?.let { PreparedMarkdownRevision(text, it) }
+            }
+            ready ?: prepared?.document
         }
-        ready ?: prepared
     }
+    // A non-blank prompt consisting solely of reference definitions has no
+    // visible Markdown blocks. Keep the operator's original words in that case.
+    return remember(document, preserveSoftBreaks) {
+        document?.takeUnless { parsed ->
+            preserveSoftBreaks && parsed.document.children().all { it is org.commonmark.node.LinkReferenceDefinition }
+        }
+    }
+}
+
+@Composable
+internal fun MarkdownDocument(
+    text: String,
+    parsed: ParsedMarkdown?,
+    modifier: Modifier = Modifier,
+    preserveSoftBreaks: Boolean = false,
+) {
     // The reading style is the theme's body token (the web's chat text,
     // 15/28), scaled by the display setting like every other reading surface.
     val baseStyle = LocalHapiTypeStyles.current.body
-    // This segment's image gallery (web `galleryId="chat-markdown-images"`,
-    // `markdown-image.tsx:153`): collected from the parsed document in document
-    // order, so a streamed append can only add to the tail and every block of
-    // the segment pages through one list. The open entry is remembered by id,
-    // not position, and the state itself outlives the document so an open
-    // viewer is not dismissed by the text growing under it.
-    val media = LocalChatMedia.current
-    val gallery = remember { MarkdownImageGalleryState() }
-    // A block of prose — almost every block of a conversation — carries no
-    // image, and says so for free: the ordinals were assigned once by the parse,
-    // so an empty map means the document walk below (and the gallery state it
-    // would allocate) is not needed at all.
-    val carriesImages = parsed?.imageOrdinals?.isNotEmpty() == true
-    val galleryEntries = remember(parsed, media, carriesImages) {
-        if (!carriesImages) {
-            emptyList()
-        } else {
-            parsed?.let {
-                markdownImageEntries(
-                    document = it.document,
-                    hubMediaUrl = media.hubMediaUrl,
-                    hasAuthedLoader = media.imageLoader != null,
-                    hasWorkspaceReader = media.readWorkspaceImageContent != null,
-                )
-            }.orEmpty()
+    // An ordinary text row (including cold plain fallback) never enters media composition,
+    // looks up Coil, or starts a coroutine for an unopened gallery.
+    val gallery = parsed?.takeIf { it.imageOrdinals.isNotEmpty() }?.let { document ->
+        remember { MarkdownImageGalleryState() }.also { state ->
+            state.request?.let { request -> OpenMarkdownGallery(document, request, onDismiss = state::close) }
         }
-    }
-    // Workspace-src pictures of this segment, read once for the viewer when it
-    // opens: the placeholders already painted these bytes, and the viewer pages
-    // the same ones. Nothing is read while no viewer is up — a transcript with
-    // ten workspace pictures costs nothing until one of them is tapped — and a
-    // picture whose read fails here is not pageable (it renders as its link).
-    val workspaceImageData by produceState(
-        initialValue = emptyMap<String, String>(),
-        galleryEntries,
-        media.readWorkspaceImageContent,
-        gallery.openId,
-    ) {
-        val read = media.readWorkspaceImageContent ?: return@produceState
-        if (gallery.openId == null) return@produceState
-        value = galleryEntries
-            .mapNotNull { entry -> entry.workspacePath?.let { path -> entry.id to path } }
-            .mapNotNull { (id, path) -> markdownWorkspaceImageDataUrl(path, read)?.let { id to it } }
-            .toMap()
-    }
-    val visibleEntries = remember(galleryEntries, workspaceImageData) {
-        markdownGalleryEntries(galleryEntries, workspaceImageData)
-    }
-    val fallbackImageLoader = LocalContext.current.imageLoader
-    val galleryImages = remember(visibleEntries, media, fallbackImageLoader, workspaceImageData) {
-        markdownGalleryImages(visibleEntries, media, fallbackImageLoader, workspaceImageData)
-    }
-    val openImage = markdownImageIndex(visibleEntries, gallery.openId)
-    if (openImage >= 0 && galleryImages.isNotEmpty()) {
-        ZoomableImageViewerDialog(
-            images = galleryImages,
-            initialIndex = openImage,
-            onDismiss = { gallery.close() },
-        )
     }
     CompositionLocalProvider(
         LocalTextStyle provides baseStyle,
@@ -326,6 +315,41 @@ fun Markdown(text: String, modifier: Modifier = Modifier, preserveSoftBreaks: Bo
     }
 }
 
+/** The viewer's cross-image state and workspace reads exist only while a real image is open. */
+@Composable
+
+private fun OpenMarkdownGallery(parsed: ParsedMarkdown, request: MarkdownGalleryRequest, onDismiss: () -> Unit) {
+    val media = LocalChatMedia.current
+    val entries = remember(parsed, media) {
+        markdownImageEntries(
+            imageOrdinals = parsed.imageOrdinals,
+            hubMediaUrl = media.hubMediaUrl,
+            hasAuthedLoader = media.imageLoader != null,
+            hasWorkspaceReader = media.readWorkspaceImageContent != null,
+        )
+    }
+    val tapped = remember(request) { request.workspaceBytes?.let { mapOf(request.id to it) }.orEmpty() }
+    val otherWorkspaceEntries = remember(entries, tapped) { entries.filter { it.workspacePath != null && it.id !in tapped } }
+    val read = media.readWorkspaceImageContent
+    val workspaceData = if (read != null && otherWorkspaceEntries.isNotEmpty()) {
+        val data by produceState(tapped, otherWorkspaceEntries, read, request) {
+            value = tapped + otherWorkspaceEntries.mapNotNull { entry ->
+                markdownWorkspaceImageBytes(checkNotNull(entry.workspacePath), read)?.let { entry.id to it }
+            }.toMap()
+        }
+        data
+    } else tapped
+    val visibleEntries = remember(entries, workspaceData) { markdownGalleryEntries(entries, workspaceData) }
+    val openIndex = markdownImageIndex(visibleEntries, request.id)
+    if (openIndex < 0) return
+    // A gallery entry requiring hub credentials can only exist when it has the hub loader;
+    // regular entries use the viewer's ordinary loader, not a transcript-level eager Coil lookup.
+    val images = remember(visibleEntries, media, workspaceData) {
+        markdownGalleryImages(visibleEntries, media, fallbackLoader = null, workspaceBytes = workspaceData)
+    }
+    ZoomableImageViewerDialog(images = images, initialIndex = openIndex, onDismiss = onDismiss)
+}
+
 /**
  * Parsed AST plus the task-list markers stripped out of it (identity-keyed),
  * and the document-order ordinal of every image node.
@@ -336,10 +360,19 @@ fun Markdown(text: String, modifier: Modifier = Modifier, preserveSoftBreaks: Bo
  * two different pictures the same handle. [ParsedMarkdown.imageOrdinals] makes
  * the id unique across the whole segment and equal to the gallery's position.
  */
+/** Supported GFM alert/callout categories (`> [!NOTE]`, etc.). */
+internal enum class MarkdownCalloutKind {
+    NOTE,
+    TIP,
+    IMPORTANT,
+    WARNING,
+    CAUTION,
+}
+
 internal class ParsedMarkdown(
     val document: Node,
     val taskMarkers: Map<Node, Boolean>,
-    val imageOrdinals: Map<Node, Int> = emptyMap(),
+    val imageOrdinals: Map<Image, Int> = emptyMap(),
     /**
      * The document's very last block when it is a `mermaid` fence — the one a
      * streaming message can still be writing (P7a). An unclosed fence always
@@ -347,9 +380,12 @@ internal class ParsedMarkdown(
      * waiting on its closer; [mermaidFenceSuppressed] decides whether it must.
      */
     val trailingMermaidFence: Node? = null,
+    /** Identity-keyed GFM alert category for blockquotes whose first line carries `[!KIND]`. */
+    val callouts: Map<Node, MarkdownCalloutKind> = emptyMap(),
 )
 
 private val TASK_MARKER = Regex("""^\[([ xX])\]\s+""")
+private val CALLOUT_MARKER = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+|$)""", RegexOption.IGNORE_CASE)
 
 /**
  * Parse + normalize GFM task-list items (`- [x] done`): the textual marker is
@@ -358,27 +394,106 @@ private val TASK_MARKER = Regex("""^\[([ xX])\]\s+""")
  */
 internal fun prepareDocument(text: String): ParsedMarkdown {
     val document = MarkdownTransforms.parse(text)
-    val markers = HashMap<Node, Boolean>()
-    var node: Node? = document
-    val stack = ArrayDeque<Node>()
+    return indexMarkdownDocument(document)
+}
+
+/** Normalize task markers and index image nodes in one document-order pass. */
+internal fun indexMarkdownDocument(document: Node): ParsedMarkdown {
+    var markers: HashMap<Node, Boolean>? = null
+    var images: LinkedHashMap<Image, Int>? = null
+    var callouts: HashMap<Node, MarkdownCalloutKind>? = null
+    var node = document.firstChild
     while (node != null) {
         if (node is ListItem) {
             val firstText = (node.firstChild as? Paragraph)?.firstChild as? MdText
             val literal = firstText?.literal
             val match = literal?.let { TASK_MARKER.find(it) }
             if (firstText != null && match != null) {
-                markers[node] = match.groupValues[1] != " "
+                val tasks = markers ?: HashMap<Node, Boolean>().also { markers = it }
+                tasks[node] = match.groupValues[1] != " "
                 firstText.literal = literal.removeRange(match.range)
             }
         }
-        var child = node.firstChild
+        if (node is Image) {
+            val ordered = images ?: LinkedHashMap<Image, Int>().also { images = it }
+            ordered[node] = ordered.size
+        }
+        if (node is BlockQuote) {
+            extractCalloutKind(node)?.let { kind ->
+                val found = callouts ?: HashMap<Node, MarkdownCalloutKind>().also { callouts = it }
+                found[node] = kind
+            }
+        }
+        node = nextInDocument(node, document)
+    }
+    return ParsedMarkdown(document, markers.orEmpty(), images.orEmpty(), trailingMermaidFence(document), callouts.orEmpty())
+}
+
+/** Iterative pre-order walk over the parser's linked tree, without a stack of siblings. */
+private fun nextInDocument(node: Node, root: Node): Node? {
+    node.firstChild?.let { return it }
+    var current = node
+    while (current !== root) {
+        current.next?.let { return it }
+        current = current.parent ?: return null
+    }
+    return null
+}
+
+/**
+ * Extracts clean plain text from a [BlockQuote] AST without leading `>` markers
+ * so one-tap copy hands the reader clean quote prose.
+ */
+internal fun extractBlockquotePlainText(quote: BlockQuote): String {
+    val sb = StringBuilder()
+    fun appendInline(parent: Node) {
+        var child = parent.firstChild
         while (child != null) {
-            stack.addLast(child)
+            when (child) {
+                is MdText -> sb.append(child.literal.orEmpty())
+                is Code -> sb.append(child.literal.orEmpty())
+                is SoftLineBreak -> sb.append(' ')
+                is HardLineBreak -> sb.append('\n')
+                is HtmlInline -> sb.append(child.literal.orEmpty())
+                is MathInlineNode -> sb.append(child.latex)
+                is MathBlockNode -> sb.append(child.latex)
+                is Image -> {
+                    if (child.firstChild != null) appendInline(child)
+                    else sb.append(child.destination.orEmpty())
+                }
+                else -> appendInline(child)
+            }
             child = child.next
         }
-        node = stack.removeLastOrNull()
     }
-    return ParsedMarkdown(document, markers, imageOrdinals(document), trailingMermaidFence(document))
+    fun appendBlocks(parent: Node, separator: String = "\n\n") {
+        var child = parent.firstChild
+        var wroteAny = false
+        while (child != null) {
+            val beforeLen = sb.length
+            if (wroteAny && sb.isNotEmpty()) sb.append(separator)
+            val contentStart = sb.length
+            when (child) {
+                is Paragraph, is Heading -> appendInline(child)
+                is FencedCodeBlock -> sb.append(child.literal.orEmpty().trimEnd('\n'))
+                is IndentedCodeBlock -> sb.append(child.literal.orEmpty().trimEnd('\n'))
+                is HtmlBlock -> sb.append(child.literal.orEmpty().trimEnd('\n'))
+                is MathBlockNode -> sb.append(child.latex)
+                is BulletList, is OrderedList -> appendBlocks(child, separator = "\n")
+                is ListItem -> appendBlocks(child, separator = "\n")
+                is BlockQuote -> appendBlocks(child, separator = "\n\n")
+                else -> appendBlocks(child, separator = separator)
+            }
+            if (sb.length > contentStart) {
+                wroteAny = true
+            } else {
+                sb.setLength(beforeLen)
+            }
+            child = child.next
+        }
+    }
+    appendBlocks(quote)
+    return sb.toString().trim()
 }
 
 /**
@@ -389,6 +504,45 @@ internal fun prepareDocument(text: String): ParsedMarkdown {
  * inside a list or a quote (`- item` then an indented fence), which is why the
  * descent follows last children rather than the document's own last child.
  */
+/**
+ * Recognizes a GFM alert header (`[!NOTE]` …) at the start of [quote]'s first
+ * paragraph, stripping the marker (and any immediately following line break).
+ */
+private fun extractCalloutKind(quote: BlockQuote): MarkdownCalloutKind? {
+    val firstParagraph = quote.firstChild as? Paragraph ?: return null
+    val leadingTexts = mutableListOf<MdText>()
+    var cursor: Node? = firstParagraph.firstChild
+    while (cursor is MdText) {
+        leadingTexts += cursor
+        cursor = cursor.next
+    }
+    if (leadingTexts.isEmpty()) return null
+    val combined = leadingTexts.joinToString("") { it.literal.orEmpty() }
+    val match = CALLOUT_MARKER.find(combined) ?: return null
+    val kind = runCatching {
+        MarkdownCalloutKind.valueOf(match.groupValues[1].uppercase(Locale.ROOT))
+    }.getOrNull() ?: return null
+    var toRemove = match.range.last + 1
+    for (textNode in leadingTexts) {
+        if (toRemove <= 0) break
+        val literal = textNode.literal.orEmpty()
+        if (toRemove >= literal.length) {
+            toRemove -= literal.length
+            textNode.unlink()
+        } else {
+            textNode.literal = literal.substring(toRemove)
+            toRemove = 0
+        }
+    }
+    if (firstParagraph.firstChild is SoftLineBreak || firstParagraph.firstChild is HardLineBreak) {
+        firstParagraph.firstChild.unlink()
+    }
+    if (firstParagraph.firstChild == null) {
+        firstParagraph.unlink()
+    }
+    return kind
+}
+
 internal fun trailingMermaidFence(document: Node): Node? {
     var node: Node = document
     while (true) {
@@ -400,22 +554,6 @@ internal fun trailingMermaidFence(document: Node): Node? {
 /** A fence's language: the first word of its info string, as the web reads it. */
 private fun fenceLanguage(node: FencedCodeBlock): String? =
     node.info?.trim()?.takeWhile { !it.isWhitespace() }?.ifEmpty { null }
-
-/** Document-order ordinals for every [Image] node (the walker's own traversal). */
-internal fun imageOrdinals(document: Node): Map<Node, Int> {
-    val ordinals = HashMap<Node, Int>()
-    var ordinal = 0
-    fun walk(root: Node) {
-        var child = root.firstChild
-        while (child != null) {
-            if (child is Image) ordinals[child] = ordinal++
-            walk(child)
-            child = child.next
-        }
-    }
-    walk(document)
-    return ordinals
-}
 
 // ── Block rendering ──────────────────────────────────────────────────────────
 
@@ -667,22 +805,171 @@ private fun headingStyle(level: Int): TextStyle {
  */
 @Composable
 private fun MarkdownBlockQuote(node: BlockQuote, parsed: ParsedMarkdown, preserveSoftBreaks: Boolean = false) {
+    val callout = parsed.callouts[node]
+    if (callout != null) {
+        MarkdownCalloutCard(node = node, kind = callout, parsed = parsed, preserveSoftBreaks = preserveSoftBreaks)
+        return
+    }
     val colors = MaterialTheme.hapi
+    val depth = remember(node) { blockquoteDepth(node) }
+    val nested = depth > 0
+    val barColor = if (nested) {
+        colors.link.copy(alpha = if (colors.isDark) 0.55f else 0.40f)
+    } else {
+        colors.blockquoteBar
+    }
+    val plateColor = if (nested) {
+        (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.03f).compositeOver(colors.blockquoteBackground)
+    } else {
+        colors.blockquoteBackground
+    }
+    val quotePlainText = remember(node, nested) { if (nested) "" else extractBlockquotePlainText(node) }
+    val showCopy = !nested && quotePlainText.isNotEmpty()
+    val shape = RoundedCornerShape(QuoteRadius)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (nested) Modifier.padding(start = 4.dp) else Modifier)
+            .clip(shape)
+            .background(plateColor)
+            .testTag(if (nested) "md-blockquote-nested" else "md-blockquote"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+        ) {
+            Box(
+                Modifier
+                    .width(QuoteBarWidth)
+                    .fillMaxHeight()
+                    .background(barColor),
+            )
+            CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground.copy(alpha = 0.82f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(
+                            start = 12.dp,
+                            top = 12.dp,
+                            bottom = 12.dp,
+                            end = if (showCopy) 34.dp else 12.dp,
+                        ),
+                ) {
+                    MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+                }
+            }
+        }
+        if (showCopy) {
+            val copyState = rememberFullTextCopy(quotePlainText, revertAfterMs = CODE_COPY_REVERT_MS)
+            val copiedVisual = copyState.copied && !copyState.export
+            val description = copyState.label
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 6.dp)
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !copyState.busy, onClickLabel = description, onClick = copyState.invoke)
+                    .semantics { contentDescription = description }
+                    .testTag("md-blockquote-copy"),
+            ) {
+                Icon(
+                    imageVector = if (copiedVisual) HapiIcons.Check else HapiIcons.Copy,
+                    contentDescription = null,
+                    tint = if (copiedVisual) HapiPalette.green500 else colors.hint.copy(alpha = 0.55f),
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun blockquoteDepth(node: BlockQuote): Int {
+    var depth = 0
+    var ancestor = node.parent
+    while (ancestor != null) {
+        if (ancestor is BlockQuote) depth += 1
+        ancestor = ancestor.parent
+    }
+    return depth
+}
+
+@Composable
+
+private fun MarkdownCalloutCard(
+    node: BlockQuote,
+    kind: MarkdownCalloutKind,
+    parsed: ParsedMarkdown,
+    preserveSoftBreaks: Boolean,
+) {
+    val colors = MaterialTheme.hapi
+    val tokens = MaterialTheme.hapiTokens
+    val isDark = colors.isDark
+    val accent = when (kind) {
+        MarkdownCalloutKind.NOTE -> if (isDark) HapiPalette.blue300 else HapiPalette.blue500
+        MarkdownCalloutKind.TIP -> if (isDark) HapiPalette.emerald400 else HapiPalette.emerald600
+        MarkdownCalloutKind.IMPORTANT -> if (isDark) Color(0xFFA371F7) else Color(0xFF8250DF)
+        MarkdownCalloutKind.WARNING -> if (isDark) HapiPalette.amber400 else HapiPalette.amber600
+        MarkdownCalloutKind.CAUTION -> if (isDark) HapiPalette.red400 else HapiPalette.red600
+    }
+    val icon = when (kind) {
+        MarkdownCalloutKind.NOTE -> HapiIcons.Info
+        MarkdownCalloutKind.TIP -> HapiIcons.Bulb
+        MarkdownCalloutKind.IMPORTANT -> HapiIcons.ToolSparkles
+        MarkdownCalloutKind.WARNING -> HapiIcons.ToolAlertTriangle
+        MarkdownCalloutKind.CAUTION -> HapiIcons.AttachmentError
+    }
+    val title = stringResource(
+        when (kind) {
+            MarkdownCalloutKind.NOTE -> R.string.berry_md_callout_note
+            MarkdownCalloutKind.TIP -> R.string.berry_md_callout_tip
+            MarkdownCalloutKind.IMPORTANT -> R.string.berry_md_callout_important
+            MarkdownCalloutKind.WARNING -> R.string.berry_md_callout_warning
+            MarkdownCalloutKind.CAUTION -> R.string.berry_md_callout_caution
+        },
+    )
+    // Restrained Paseo / Linear-grade alert surface: neutral soft fill + neutral
+    // 0.5dp border; semantic accent lives only on the 3dp bar and header row.
+    val shape = RoundedCornerShape(QuoteRadius)
     Row(
         modifier = Modifier
+            .fillMaxWidth()
             .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(topEnd = QuoteRadius, bottomEnd = QuoteRadius))
-            .background(colors.blockquoteBackground),
+            .clip(shape)
+            .background(colors.blockquoteBackground)
+            .border(0.5.dp, tokens.border, shape)
+            .testTag("md-callout-${kind.name.lowercase(Locale.ROOT)}"),
     ) {
         Box(
             Modifier
                 .width(QuoteBarWidth)
                 .fillMaxHeight()
-                .background(colors.blockquoteBar),
+                .background(accent),
         )
-        CompositionLocalProvider(LocalContentColor provides colors.blockquoteForeground) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+        Column(modifier = Modifier.weight(1f).padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = if (node.firstChild != null) 4.dp else 0.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                )
+            }
+            if (node.firstChild != null) {
+                CompositionLocalProvider(LocalContentColor provides tokens.fg) {
+                    MarkdownBlockChildren(node, parsed, inListItem = false, preserveSoftBreaks = preserveSoftBreaks)
+                }
             }
         }
     }
@@ -734,18 +1021,45 @@ private fun MarkdownListItem(
         // web: `pl-6` puts the text 24px in; the outside marker (hint
         // colored) ends 12px short of it. Both kinds of marker keep the
         // text on that line, measured on the web's reference page.
+        val stateLabel = stringResource(if (task == true) R.string.berry_md_task_done else R.string.berry_md_task_todo)
         if (task != null) {
-            // OEM emoji fonts colorize U+2610/U+2611, so task checkboxes draw
-            // as stroke glyphs instead of text markers.
-            Icon(
-                imageVector = if (task) HapiSquareCheckGlyph else HapiSquareGlyph,
-                contentDescription = null,
+            // Paseo task capsule: a filled/ruled 15dp box (OEM emoji fonts
+            // colorize U+2610/U+2611, so text markers are out).
+            val boxShape = RoundedCornerShape(4.dp)
+            Box(
                 modifier = Modifier
                     .width(ListIndent)
-                    .padding(end = 6.dp)
-                    .size(14.dp),
-                tint = MaterialTheme.hapi.hint,
-            )
+                    .padding(top = 3.dp),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                if (task == true) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clip(boxShape)
+                            .background(MaterialTheme.hapiTokens.badgeSuccessText.copy(alpha = 0.85f))
+                            .semantics { stateDescription = stateLabel }
+                            .testTag("md-task-checkbox-checked"),
+                    ) {
+                        Icon(
+                            imageVector = HapiIcons.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clip(boxShape)
+                            .border(1.25.dp, MaterialTheme.hapi.hint.copy(alpha = 0.48f), boxShape)
+                            .semantics { stateDescription = stateLabel }
+                            .testTag("md-task-checkbox-unchecked"),
+                    )
+                }
+            }
         } else if (marker != null) {
             // A wide marker ("10.") grows leftward, as an outside one does,
             // instead of wrapping inside the slot.
@@ -835,36 +1149,51 @@ private fun HtmlBlockFallback(literal: String) {
     )
 }
 
-// ── Table rendering ──────────────────────────────────────────────────────────
-
 private class TableRowModel(val isHeader: Boolean, val cells: List<TableCell>)
 
-/** A table's plate, rounded like the code blocks around it. */
-private val TableRadius = 14.dp
+/** Paseo-style table container corners. */
+private val TableRadius = 8.dp
 
-/** The hairline between two rows of a table. */
-private val TableRuleThickness = 1.dp
+/** Crisp 0.5dp horizontal & vertical cell grid hairlines. */
+private val TableRuleThickness = 0.5.dp
 
 @Composable
 private fun MarkdownTable(table: TableBlock, parsed: ParsedMarkdown, preserveSoftBreaks: Boolean = false) {
     val colors = MaterialTheme.hapi
+    val tokens = MaterialTheme.hapiTokens
     val rows = remember(table) { collectTableRows(table) }
     if (rows.isEmpty()) return
     val columnCount = rows.maxOf { it.cells.size }
+    val scrollState = rememberScrollState()
+    val tableShape = RoundedCornerShape(TableRadius)
 
-    // The table's plate fills the message width, its corners rounded like a code
-    // block's, and the grid inside it scrolls sideways when a column is wide.
-    // The container's width is read outside the scroller, whose constraints are
-    // unbounded; the margins around blocks are the caller's.
+    // Paseo TableContainerView: crisp 8dp rounded plate + 0.5dp neutral frame,
+    // full-grid hairlines, and clean horizontal scroll with zero edge-blur masks.
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val fillWidth = maxWidth
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(TableRadius))
+                .fillMaxWidth()
+                .clip(tableShape)
                 .background(colors.tableBackground)
-                .horizontalScroll(rememberScrollState()),
+                .border(0.5.dp, tokens.border, tableShape)
+                .testTag("md-table"),
         ) {
-            TableGrid(rows, columnCount, colors, parsed, fillWidth = fillWidth, preserveSoftBreaks = preserveSoftBreaks)
+            Box(
+                modifier = Modifier
+                    .horizontalScroll(scrollState)
+                    .testTag("md-table-scroll"),
+            ) {
+                TableGrid(
+                    rows = rows,
+                    columnCount = columnCount,
+                    colors = colors,
+                    tokens = tokens,
+                    parsed = parsed,
+                    fillWidth = fillWidth,
+                    preserveSoftBreaks = preserveSoftBreaks,
+                )
+            }
         }
     }
 }
@@ -894,36 +1223,50 @@ private fun collectTableRows(table: TableBlock): List<TableRowModel> {
 
 /**
  * Content-sized grid: column widths come from the widest cell (capped so long
- * prose wraps), row backgrounds/dividers are dedicated measurables sized after
- * the cells, placed behind them. The whole grid lives in a horizontal scroller.
+ * prose wraps), row backgrounds and both horizontal & vertical 0.5dp grid rules
+ * are dedicated measurables sized after the cells.
  */
 @Composable
 private fun TableGrid(
     rows: List<TableRowModel>,
     columnCount: Int,
     colors: HapiExtendedColors,
+    tokens: HapiTokenSet,
     parsed: ParsedMarkdown,
     fillWidth: Dp,
     preserveSoftBreaks: Boolean = false,
 ) {
-    // A cell is 14/20 in 12dp of side padding and 10 above and below: a little
-    // more air than the browser's 8, because a two-line cell on a phone needs it.
-    val cellStyle = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
+    val bodyCellStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, lineHeight = 19.sp)
+    val headerCellStyle = bodyCellStyle.copy(fontWeight = FontWeight.Bold)
+    val headerBg = colors.tableHeaderBackground
+    val zebraTint = (if (colors.isDark) Color.White else Color.Black).copy(alpha = 0.025f)
+    val zebraBg = zebraTint.compositeOver(colors.tableBackground)
+    val headerRuleColor = tokens.border
+    val gridRuleColor = tokens.border.copy(alpha = tokens.border.alpha * 0.7f)
+    var dataRowIndex = 0
+    val rowBackgrounds = rows.map { row ->
+        if (row.isHeader) {
+            headerBg
+        } else {
+            val isEvenDataRow = (dataRowIndex % 2) == 1
+            dataRowIndex += 1
+            if (isEvenDataRow) zebraBg else colors.tableBackground
+        }
+    }
     Layout(
         content = {
             rows.forEachIndexed { r, row ->
                 Box(
                     Modifier
                         .layoutId("bg:$r")
-                        .background(if (row.isHeader) colors.tableHeaderBackground else colors.tableBackground),
+                        .background(rowBackgrounds[r])
+                        .testTag(if (row.isHeader) "md-table-header-$r" else "md-table-row-$r"),
                 )
-                // A hairline between rows, and a heavier one under the header:
-                // without them a wide table's rows are one wall of text.
                 if (r < rows.lastIndex) {
                     Box(
                         Modifier
                             .layoutId("rule:$r")
-                            .background(if (row.isHeader) colors.divider else colors.divider.copy(alpha = 0.6f)),
+                            .background(if (row.isHeader) headerRuleColor else gridRuleColor),
                     )
                 }
                 row.cells.forEachIndexed { c, cell ->
@@ -931,7 +1274,7 @@ private fun TableGrid(
                     Box(
                         modifier = Modifier
                             .layoutId("cell:$r:$c")
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = when (alignment) {
                             TableCell.Alignment.CENTER -> Alignment.TopCenter
                             TableCell.Alignment.RIGHT -> Alignment.TopEnd
@@ -941,7 +1284,7 @@ private fun TableGrid(
                         MarkdownInlineText(
                             cell,
                             parsed,
-                            style = if (row.isHeader) cellStyle.copy(fontWeight = FontWeight.SemiBold) else cellStyle,
+                            style = if (row.isHeader) headerCellStyle else bodyCellStyle,
                             textAlign = when (alignment) {
                                 TableCell.Alignment.CENTER -> TextAlign.Center
                                 TableCell.Alignment.RIGHT -> TextAlign.End
@@ -952,18 +1295,27 @@ private fun TableGrid(
                     }
                 }
             }
+            for (c in 0 until (columnCount - 1)) {
+                Box(
+                    Modifier
+                        .layoutId("vrule:$c")
+                        .background(gridRuleColor),
+                )
+            }
         },
     ) { measurables, _ ->
         val cellCap = 320.dp.roundToPx()
         val cells = Array(rows.size) { arrayOfNulls<Measurable>(columnCount) }
         val backgrounds = arrayOfNulls<Measurable>(rows.size)
         val rules = arrayOfNulls<Measurable>(rows.size)
+        val vRules = arrayOfNulls<Measurable>((columnCount - 1).coerceAtLeast(0))
         for (measurable in measurables) {
             val id = measurable.layoutId as String
             val parts = id.split(':')
             when (parts[0]) {
                 "bg" -> backgrounds[parts[1].toInt()] = measurable
                 "rule" -> rules[parts[1].toInt()] = measurable
+                "vrule" -> vRules[parts[1].toInt()] = measurable
                 "cell" -> cells[parts[1].toInt()][parts[2].toInt()] = measurable
             }
         }
@@ -977,8 +1329,8 @@ private fun TableGrid(
             }
         }
         var tableWidth = columnWidths.sum()
-        // A table narrower than its container stretches to fill it, as a web
-        // table does: every column keeps its share of the width.
+        // A table narrower than its container stretches to fill it, keeping each
+        // column's proportional share of the width.
         val fillWidthPx = fillWidth.roundToPx()
         if (tableWidth in 1 until fillWidthPx) {
             val scale = fillWidthPx.toFloat() / tableWidth
@@ -998,6 +1350,7 @@ private fun TableGrid(
                 rowHeights[r] = maxOf(rowHeights[r], placeable.height)
             }
         }
+        val tableHeight = rowHeights.sum()
         val backgroundPlaceables = Array(rows.size) { r ->
             backgrounds[r]?.measure(Constraints.fixed(tableWidth, rowHeights[r]))
         }
@@ -1005,19 +1358,30 @@ private fun TableGrid(
         val rulePlaceables = Array(rows.size) { r ->
             rules[r]?.measure(Constraints.fixed(tableWidth, ruleThickness))
         }
+        val vRulePlaceables = Array(vRules.size) { c ->
+            vRules[c]?.measure(Constraints.fixed(ruleThickness, tableHeight))
+        }
 
-        val tableHeight = rowHeights.sum()
         layout(tableWidth, tableHeight) {
             var y = 0
             for (r in rows.indices) {
                 backgroundPlaceables[r]?.place(0, y)
                 rulePlaceables[r]?.place(0, y + rowHeights[r] - ruleThickness)
-                var x = 0
-                for (c in 0 until columnCount) {
-                    placeables[r][c]?.place(x, y)
-                    x += columnWidths[c]
-                }
                 y += rowHeights[r]
+            }
+            var vx = 0
+            for (c in vRulePlaceables.indices) {
+                vx += columnWidths[c]
+                vRulePlaceables[c]?.place(vx - ruleThickness, 0)
+            }
+            var cy = 0
+            for (r in rows.indices) {
+                var cx = 0
+                for (c in 0 until columnCount) {
+                    placeables[r][c]?.place(cx, cy)
+                    cx += columnWidths[c]
+                }
+                cy += rowHeights[r]
             }
         }
     }
@@ -1026,6 +1390,10 @@ private fun TableGrid(
 // ── Inline rendering ─────────────────────────────────────────────────────────
 
 /**
+ * Content-sized grid: column widths come from the widest cell (capped so long
+ * prose wraps), row backgrounds/dividers are dedicated measurables sized after
+ * the cells, placed behind them. The whole grid lives in a horizontal scroller.
+ *//**
  * A paragraph, heading or cell as one text. Code runs carry the web's box
  * (`.aui-md-code`): 0.38em of padding on either side of the text — two
  * placeholders wide exactly that — and, once the lines are laid out, a
@@ -1046,7 +1414,7 @@ private fun MarkdownInlineText(
     modifier: Modifier = Modifier,
     preserveSoftBreaks: Boolean = false,
 ) {
-    val handler = LocalMarkdownLinkHandler.current
+    val handler = rememberUpdatedState(LocalMarkdownLinkHandler.current)
     val colors = MaterialTheme.hapi
     val media = LocalChatMedia.current
     val resolvedStyle = if (textAlign != null) style.copy(textAlign = textAlign) else style
@@ -1098,27 +1466,34 @@ private fun MarkdownInlineText(
         // walker drew as a link or a code run is recoloured.
         if (!rainbow) base else withRainbowWords(base, excluded = ctx.codeRuns + ctx.linkRuns)
     }
+    val anchor = LocalSearchWordAnchor.current
+    if (ctx.codeRuns.isEmpty() && ctx.math.isEmpty() && ctx.images.isEmpty() && (anchor == null || highlighted?.first == null)) {
+        // Ordinary styled prose and clickable links need no app-owned text geometry.
+        // Keep the original annotations so Compose owns hit targets and accessibility.
+        Text(text = shown, style = resolvedStyle, modifier = modifier)
+        return
+    }
     // The inline formulas of this text: their pictures, and the ones that
     // resolved to nothing. A failure turns its placeholder into raw TeX, which
     // is why the string is rebuilt then (and only then).
     val injectedRenderer = LocalInlineMathRenderer.current
     val appContext = LocalContext.current.applicationContext
-    val renderer = injectedRenderer ?: remember(appContext) { KaTeXInlineMathRenderer(appContext) }
     val mathRequests = remember(ctx, contentColor, fontPx) { ctx.math.map { it.request }.distinctBy { it.key } }
     // A paragraph without a formula starts no coroutine: the common case (most
     // text) must not pay for the feature.
-    val mathState by if (mathRequests.isEmpty()) {
-        remember { mutableStateOf(InlineMathState()) }
+    val mathState = if (mathRequests.isEmpty()) {
+        null
     } else {
-        produceState(InlineMathState(), mathRequests, renderer) {
+        val renderer = injectedRenderer ?: remember(appContext) { KaTeXInlineMathRenderer(appContext) }
+        val prepared by produceState(InlineMathState(), mathRequests, renderer) {
             value = resolveInlineMath(mathRequests, renderer)
         }
+        prepared
     }
-    LaunchedEffect(mathState.failed, failedMath) {
+    if (mathState != null) LaunchedEffect(mathState.failed, failedMath) {
         if (mathState.failed.isNotEmpty() && mathState.failed != failedMath) failedMath = mathState.failed
     }
-    val mathBitmaps = mathState.bitmaps
-    val anchor = LocalSearchWordAnchor.current
+    val mathBitmaps = mathState?.bitmaps.orEmpty()
     var textCoordinates by remember(annotated) { mutableStateOf<LayoutCoordinates?>(null) }
     val codePads = remember(ctx, fontSize, density) { codePadContent(ctx, fontSize, density) }
     val mathPads = remember(ctx.math, fontSize, density) { inlineMathContent(ctx.math, fontSize) }
@@ -1162,7 +1537,7 @@ private fun MarkdownInlineText(
     // again whenever a capture lands: a picture that arrives after the layout is
     // drawn into the box the run already reserved, so nothing reflows and the
     // words after the formula never move.
-    LaunchedEffect(layoutResult, mathBitmaps, ctx.math, emPx) {
+    if (ctx.math.isNotEmpty()) LaunchedEffect(layoutResult, mathBitmaps, ctx.math, emPx) {
         val result = layoutResult ?: return@LaunchedEffect
         mathDraws = ctx.math.mapNotNull { math ->
             val image = mathBitmaps[math.request.key] ?: return@mapNotNull null
@@ -1182,13 +1557,11 @@ private fun MarkdownInlineText(
     // The anchor needs both halves — where the lines are, and where the text
     // sits on screen — and they arrive in that order (layout, then placement),
     // so the report waits for the pair instead of hoping for a second layout.
-    LaunchedEffect(highlighted?.first, layoutResult, textCoordinates, anchor) {
+    if (anchor != null && highlighted?.first != null) LaunchedEffect(highlighted.first, layoutResult, textCoordinates, anchor) {
         val first = highlighted?.first ?: return@LaunchedEffect
         val result = layoutResult ?: return@LaunchedEffect
         val placed = textCoordinates ?: return@LaunchedEffect
-        if (anchor != null && placed.isAttached) {
-            anchor(placed.positionInRoot().y + result.getBoundingBox(first.first).top)
-        }
+        if (placed.isAttached) anchor(placed.positionInRoot().y + result.getBoundingBox(first.first).top)
     }
     // The caller's modifier carries what the block is (a heading), the drawn boxes its look.
     val textModifier = modifier
@@ -1315,12 +1688,36 @@ private fun AnnotatedString.Builder.appendCodeRun(ctx: InlineContext, content: A
     ctx.codeRuns += start until length
 }
 
+/** A link never captures a parsed document or its mutable inline builder. */
+internal sealed interface MarkdownInlineAction {
+    data class File(val path: String, val line: Int?) : MarkdownInlineAction
+    data class Session(val id: String) : MarkdownInlineAction
+    data class Page(val route: String) : MarkdownInlineAction
+    data class Url(val url: String, val decision: HrefDecision) : MarkdownInlineAction
+}
+
+/** Equal route + same owner compare equally across AST revisions; taps use the current host handler. */
+internal data class MarkdownInlineListener(
+    private val handler: State<MarkdownLinkHandler>,
+    private val action: MarkdownInlineAction,
+) : LinkInteractionListener {
+    override fun onClick(link: LinkAnnotation) {
+        val current = handler.value
+        when (val target = action) {
+            is MarkdownInlineAction.File -> current.onFilePath(target.path, target.line)
+            is MarkdownInlineAction.Session -> current.onSessionReference(target.id)
+            is MarkdownInlineAction.Page -> current.onSpaRoute(target.route)
+            is MarkdownInlineAction.Url -> current.onUrl(target.url, target.decision)
+        }
+    }
+}
+
 private class InlineContext(
     val colors: HapiExtendedColors,
-    val handler: MarkdownLinkHandler,
+    val handler: State<MarkdownLinkHandler>,
     val media: ChatMedia,
     /** Document-order ordinal per image node ([ParsedMarkdown.imageOrdinals]). */
-    val imageOrdinals: Map<Node, Int> = emptyMap(),
+    val imageOrdinals: Map<Image, Int> = emptyMap(),
     /** Web `remarkBreaks`: a single newline is a line break, not a space (user prompts). */
     val preserveSoftBreaks: Boolean = false,
     /** The color inline formulas are drawn in (KaTeX `currentColor`). */
@@ -1340,7 +1737,7 @@ private class InlineContext(
     fun nextImageOrdinal(): Int = imageOrdinal++
 
     /** The image's handle: the document-wide ordinal, else this run's own count. */
-    fun ordinalOf(node: Node): Int = imageOrdinals[node] ?: nextImageOrdinal()
+    fun ordinalOf(node: Image): Int = imageOrdinals[node] ?: nextImageOrdinal()
 
     /**
      * A link reads as a link at a glance: the theme's link colour, semibold (a
@@ -1348,18 +1745,21 @@ private class InlineContext(
      * underlined — colour alone is not enough for a reader with a colour vision
      * deficiency, and the underline is also what a tap target looks like.
      */
+    /**
+     * Paseo-style link (`underline: false`): clean accent link color without an
+     * underline cutting across CJK strokes.
+     */
     val linkStyles = TextLinkStyles(
         style = SpanStyle(
             color = colors.link,
-            fontWeight = FontWeight.SemiBold,
-            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium,
+            textDecoration = TextDecoration.None,
         ),
     )
-    // Web `.aui-md-code`: monospace at 0.88em in the code foreground; its
-    // background is the box drawn around the run ([appendCodeRun]).
+    // Paseo inline code: quiet 0.84em monospace on a soft borderless fill.
     val codeSpanStyle = SpanStyle(
-        fontFamily = FontFamily.Monospace,
-        fontSize = 0.88.em,
+        fontFamily = HapiTypography.monoFamily,
+        fontSize = 0.84.em,
         color = colors.inlineCodeForeground,
     )
 
@@ -1568,7 +1968,7 @@ private fun AnnotatedString.Builder.appendFilePathLink(
     ctx: InlineContext,
     monospace: Boolean,
 ) {
-    val listener = LinkInteractionListener { ctx.handler.onFilePath(path, line) }
+    val listener = MarkdownInlineListener(ctx.handler, MarkdownInlineAction.File(path, line))
     if (monospace) {
         // A path in backticks keeps the web's code box around the linked text.
         appendCodeRun(ctx) {
@@ -1596,7 +1996,7 @@ private fun AnnotatedString.Builder.appendLinkSpan(ctx: InlineContext, block: An
 
 /** A `/sessions/<id>` citation: ordinary link text opening that session's chat. */
 private fun AnnotatedString.Builder.appendSessionLink(sessionId: String, display: String, ctx: InlineContext) {
-    val listener = LinkInteractionListener { ctx.handler.onSessionReference(sessionId) }
+    val listener = MarkdownInlineListener(ctx.handler, MarkdownInlineAction.Session(sessionId))
     appendLinkSpan(ctx) {
         withLink(LinkAnnotation.Clickable("hapi-session:$sessionId", ctx.linkStyles, listener)) {
             append(display)
@@ -1631,7 +2031,7 @@ private fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {
     // Explicit [label](relative/file.ext) → session file viewer.
     val filePath = MarkdownTransforms.rewriteExplicitLinkTarget(destination)
     if (filePath != null) {
-        val listener = LinkInteractionListener { ctx.handler.onFilePath(filePath, null) }
+        val listener = MarkdownInlineListener(ctx.handler, MarkdownInlineAction.File(filePath, null))
         appendLinkSpan(ctx) {
             withLink(LinkAnnotation.Clickable("hapi-file:$filePath", ctx.linkStyles, listener)) {
                 appendInlineChildren(node, ctx, insideLink = true)
@@ -1644,7 +2044,7 @@ private fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {
     // order: file first, session second).
     val citedSession = SessionPathLinks.parseSessionPathHref(destination)
     if (citedSession != null) {
-        val listener = LinkInteractionListener { ctx.handler.onSessionReference(citedSession) }
+        val listener = MarkdownInlineListener(ctx.handler, MarkdownInlineAction.Session(citedSession))
         appendLinkSpan(ctx) {
             withLink(LinkAnnotation.Clickable("hapi-session:$citedSession", ctx.linkStyles, listener)) {
                 appendInlineChildren(node, ctx, insideLink = true)
@@ -1670,13 +2070,13 @@ private fun AnnotatedString.Builder.appendClassifiedLink(
         is HrefDecision.Navigate -> {
             // Web `A()`: the router's own path — here the app's route, which the
             // host pushes exactly as a session citation pushes its chat.
-            val listener = LinkInteractionListener { ctx.handler.onSpaRoute(decision.target) }
+            val listener = MarkdownInlineListener(ctx.handler, MarkdownInlineAction.Page(decision.target))
             appendLinkSpan(ctx) {
                 withLink(LinkAnnotation.Clickable("hapi-spa:${decision.target}", ctx.linkStyles, listener)) { content() }
             }
         }
         else -> {
-            val listener = LinkInteractionListener { ctx.handler.onUrl(url, decision) }
+            val listener = MarkdownInlineListener(ctx.handler, MarkdownInlineAction.Url(url, decision))
             appendLinkSpan(ctx) {
                 withLink(LinkAnnotation.Clickable("url:$url", ctx.linkStyles, listener)) { content() }
             }
@@ -1724,3 +2124,15 @@ private fun AnnotatedString.Builder.appendImageFallback(node: Image, ctx: Inline
         if (node.firstChild != null) appendInlineChildren(node, ctx, insideLink = true) else append(destination)
     }
 }
+
+/**
+ * Paseo's tighter reading line height (1.45x), applied on assistant prose so
+ * long answers read crisp and compact while caller sizes stay untouched.
+ */
+internal fun markdownReadingBodyStyle(base: TextStyle): TextStyle {
+    val bodySize = base.fontSize.takeIf { it.isSp } ?: 15.sp
+    return base.copy(lineHeight = bodySize * 1.45f)
+}
+
+/** How long a blockquote's copy affordance stays in its "Copied" state. */
+internal const val CODE_COPY_REVERT_MS: Long = 2_000

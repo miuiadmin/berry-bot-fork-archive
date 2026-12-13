@@ -1,18 +1,24 @@
 package app.hapi.companion.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -46,23 +52,41 @@ fun HapiSwitch(
     contentDescription: String? = null,
 ) {
     val tokens = MaterialTheme.hapiTokens
+    val reducedMotion = rememberReducedMotion()
+    val haptics = rememberHapiHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val interactive = enabled && onCheckedChange != null
     val on = checked && enabled
     val track = if (on) tokens.link else tokens.border
+    val targetThumbWidth = if (pressed && interactive && !reducedMotion) 23.dp else 20.dp
+    val thumbWidth by animateDpAsState(
+        targetValue = targetThumbWidth,
+        animationSpec = HapiMotion.expressiveSpatialFast(reducedMotion),
+        label = "hapi-switch-thumb-width",
+    )
     val thumb by animateDpAsState(
-        targetValue = if (on) 22.dp else 2.dp,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (on) 42.dp - targetThumbWidth else 2.dp,
+        animationSpec = HapiMotion.expressiveSpatialFast(reducedMotion),
         label = "hapi-switch-thumb",
     )
     Box(
+        contentAlignment = Alignment.CenterStart,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(44.dp, 24.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(track)
             .clickable(
-                enabled = enabled && onCheckedChange != null,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = interactive,
                 role = Role.Switch,
-                onClick = { onCheckedChange?.invoke(!checked) },
+                onClick = {
+                    val next = !checked
+                    haptics.toggle(next)
+                    onCheckedChange?.invoke(next)
+                },
             )
             .semantics {
                 toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
@@ -72,7 +96,8 @@ fun HapiSwitch(
         Box(
             Modifier
                 .offset { IntOffset(thumb.roundToPx(), 0) }
-                .size(20.dp)
+                .width(thumbWidth)
+                .height(20.dp)
                 .shadow(1.dp, CircleShape)
                 .clip(CircleShape)
                 .background(tokens.bg),

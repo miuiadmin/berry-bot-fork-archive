@@ -85,8 +85,8 @@ fun ForkPreviewDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, tokens.subtleBg, RoundedCornerShape(8.dp))
-                        .clip(RoundedCornerShape(8.dp))
+                        .border(0.5.dp, app.hapi.companion.ui.theme.BerrySurfaceSpec.whisperRim(tokens), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .padding(12.dp)
                         .testTag("fork-preview-thread"),
                 ) {

@@ -1,52 +1,58 @@
 package app.hapi.companion.feature.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
+import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.components.Text
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.data.update.UpdateFailure
 
 /**
- * "Check for update" — the About page's second card, and the whole of the
- * update flow as a page sees it: what is running, what the feed answers, the
- * download's progress, and the Install button that hands the verified APK to
- * Android.
- *
- * Every face is a function of [UpdatePanel] alone, so all seven (and the two
- * ways an install can be blocked) are drawn by a Compose test rather than by
- * driving a phone through GitHub.
+ * Berry Design "Check for update" card inside the About page.
+ * Preserves all seven [UpdatePhase] faces and every `settings-update-*` tag.
  */
 @Composable
 internal fun SettingsUpdateSection(panel: UpdatePanel) {
     val state = panel.state
+    val tokens = MaterialTheme.hapiTokens
     SettingsSection(title = stringResource(R.string.settings_about_update_title)) {
-        SettingsRow(
+        BerryAboutRow(
+            icon = HapiIcons.ToolSparkles,
             label = stringResource(R.string.settings_about_update_current),
             value = panel.currentVersion,
             modifier = Modifier.testTag("settings-update-current"),
         )
-        SettingsDivider()
+        BerryAboutInsetDivider()
         when (state.phase) {
-            UpdatePhase.IDLE -> UpdateButtons {
-                SettingsFilledButton(
+            UpdatePhase.IDLE -> UpdateButtons(topPad = 14.dp) {
+                BerryAboutActionButton(
                     label = stringResource(R.string.settings_about_update_check),
                     onClick = panel.onCheck,
-                    modifier = Modifier.testTag("settings-update-check"),
+                    primary = true,
+                    modifier = Modifier.fillMaxWidth().testTag("settings-update-check"),
                 )
             }
 
@@ -57,12 +63,18 @@ internal fun SettingsUpdateSection(panel: UpdatePanel) {
             )
 
             UpdatePhase.UP_TO_DATE -> {
-                UpdateLine(text = stringResource(R.string.settings_about_update_latest), tag = "settings-update-status")
+                UpdatePillLine(
+                    text = stringResource(R.string.settings_about_update_latest),
+                    tag = "settings-update-status",
+                    containerColor = tokens.badgeSuccessText.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                    contentColor = tokens.badgeSuccessText,
+                )
                 UpdateButtons {
-                    SettingsSmallButton(
+                    BerryAboutActionButton(
                         label = stringResource(R.string.settings_about_update_check_again),
                         onClick = panel.onCheck,
-                        modifier = Modifier.testTag("settings-update-check"),
+                        primary = false,
+                        modifier = Modifier.fillMaxWidth().testTag("settings-update-check"),
                     )
                 }
             }
@@ -70,32 +82,46 @@ internal fun SettingsUpdateSection(panel: UpdatePanel) {
             UpdatePhase.AVAILABLE -> {
                 val update = state.update
                 if (update == null) {
-                    // Not a face the view model produces; the retry is the honest answer.
-                    UpdateLine(text = stringResource(R.string.settings_about_update_error_malformed), tag = "settings-update-error", error = true)
+                    UpdateLine(
+                        text = stringResource(R.string.settings_about_update_error_malformed),
+                        tag = "settings-update-error",
+                        error = true,
+                    )
                 } else {
-                    SettingsRow(
+                    BerryAboutRow(
+                        icon = HapiIcons.Info,
                         label = stringResource(R.string.settings_about_update_available, update.versionName),
                         value = update.apk.sizeBytes.takeIf { it > 0 }?.let(UsageMath::formatBytes),
+                        valueColor = tokens.link,
                         modifier = Modifier.testTag("settings-update-available"),
                     )
                     val notes = updateNotesPreview(update.notes)
                     if (notes.isNotEmpty()) {
-                        Text(
-                            text = notes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.hapi.hint,
-                            maxLines = NOTES_MAX_LINES,
-                            overflow = TextOverflow.Ellipsis,
+                        Box(
                             modifier = Modifier
-                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                                .testTag("settings-update-notes"),
-                        )
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 18.dp, bottom = 12.dp)
+                                .clip(BerryDesign.ControlShape)
+                                .background(BerryDesign.groupedCanvas(tokens))
+                                .border(0.5.dp, BerryDesign.whisperRim(tokens), BerryDesign.ControlShape)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = notes,
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                color = MaterialTheme.hapi.hint,
+                                maxLines = NOTES_MAX_LINES,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("settings-update-notes"),
+                            )
+                        }
                     }
                     UpdateButtons {
-                        SettingsFilledButton(
+                        BerryAboutActionButton(
                             label = stringResource(R.string.settings_about_update_download),
                             onClick = panel.onDownload,
-                            modifier = Modifier.testTag("settings-update-download"),
+                            primary = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings-update-download"),
                         )
                     }
                 }
@@ -111,10 +137,10 @@ internal fun SettingsUpdateSection(panel: UpdatePanel) {
                     },
                     tag = "settings-update-progress",
                 )
-                Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
                     SettingsMeter(
                         fraction = progress.fraction,
-                        height = 6.dp,
+                        height = 8.dp,
                         modifier = Modifier.testTag("settings-update-meter"),
                     )
                 }
@@ -123,19 +149,25 @@ internal fun SettingsUpdateSection(panel: UpdatePanel) {
             UpdatePhase.READY -> {
                 val ready = state.update
                 if (ready == null) {
-                    // Not a face the view model produces; the retry is the honest answer.
-                    UpdateLine(text = stringResource(R.string.settings_about_update_error_malformed), tag = "settings-update-error", error = true)
-                } else {
                     UpdateLine(
+                        text = stringResource(R.string.settings_about_update_error_malformed),
+                        tag = "settings-update-error",
+                        error = true,
+                    )
+                } else {
+                    UpdatePillLine(
                         text = stringResource(R.string.settings_about_update_ready, ready.versionName),
                         tag = "settings-update-ready",
+                        containerColor = tokens.link.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                        contentColor = tokens.link,
                     )
                     InstallTroubleLine(state.installTrouble, panel)
                     UpdateButtons {
-                        SettingsFilledButton(
+                        BerryAboutActionButton(
                             label = stringResource(R.string.settings_about_update_install),
                             onClick = panel.onInstall,
-                            modifier = Modifier.testTag("settings-update-install"),
+                            primary = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings-update-install"),
                         )
                     }
                 }
@@ -149,10 +181,11 @@ internal fun SettingsUpdateSection(panel: UpdatePanel) {
                     error = true,
                 )
                 UpdateButtons {
-                    SettingsFilledButton(
+                    BerryAboutActionButton(
                         label = stringResource(R.string.settings_about_update_retry),
                         onClick = panel.onRetry,
-                        modifier = Modifier.testTag("settings-update-retry"),
+                        primary = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings-update-retry"),
                     )
                 }
             }
@@ -160,11 +193,6 @@ internal fun SettingsUpdateSection(panel: UpdatePanel) {
     }
 }
 
-/**
- * What stopped the installer from opening, if anything: the unknown-sources
- * sentence doubles as the way to the system switch, the missing-installer one
- * is just a sentence.
- */
 @Composable
 private fun InstallTroubleLine(trouble: InstallTrouble?, panel: UpdatePanel) {
     when (trouble) {
@@ -183,7 +211,35 @@ private fun InstallTroubleLine(trouble: InstallTrouble?, panel: UpdatePanel) {
     }
 }
 
-/** One sentence under the card's first row: the panel's status, or its error. */
+@Composable
+private fun UpdatePillLine(
+    text: String,
+    tag: String,
+    containerColor: androidx.compose.ui.graphics.Color,
+    contentColor: androidx.compose.ui.graphics.Color,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(containerColor)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag(tag),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = contentColor,
+            )
+        }
+    }
+}
+
 @Composable
 private fun UpdateLine(text: String, tag: String, error: Boolean = false, dim: Boolean = false) {
     Text(
@@ -196,33 +252,35 @@ private fun UpdateLine(text: String, tag: String, error: Boolean = false, dim: B
         },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp)
             .testTag(tag),
     )
 }
 
-/** The row of buttons a face ends with (`px-3 pb-3`, 8px apart). */
 @Composable
-private fun UpdateButtons(content: @Composable RowScope.() -> Unit) {
+private fun UpdateButtons(
+    topPad: androidx.compose.ui.unit.Dp = 0.dp,
+    content: @Composable RowScope.() -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, top = topPad, bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         content = content,
     )
 }
 
-/**
- * The "unknown sources" line, tappable: the switch lives in the system's
- * app-info page, and the sentence says so — a tap goes there so the user does
- * not have to find it.
- */
 @Composable
 private fun InstallNotice(text: String, onOpenSettings: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 12.dp)
+            .clip(BerryDesign.ControlShape)
             .clickable(role = Role.Button, onClick = onOpenSettings)
-            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("settings-update-notice"),
     ) {
         Text(
@@ -233,7 +291,6 @@ private fun InstallNotice(text: String, onOpenSettings: () -> Unit) {
     }
 }
 
-/** One sentence per reason a step could not answer — the failure's own words. */
 @Composable
 internal fun updateFailureText(failure: UpdateFailure): String = when (failure) {
     UpdateFailure.Offline -> stringResource(R.string.settings_about_update_error_offline)
@@ -247,5 +304,4 @@ internal fun updateFailureText(failure: UpdateFailure): String = when (failure) 
     is UpdateFailure.ChecksumMismatch -> stringResource(R.string.settings_about_update_error_checksum_mismatch)
 }
 
-/** How many lines of release notes the card shows before it clips (`…`). */
 private const val NOTES_MAX_LINES = 24

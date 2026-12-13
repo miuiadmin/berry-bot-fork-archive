@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_chrome_status_checking">Checking session status</string>
+    <string name="chat_chrome_status_stopped">Session stopped</string>
+    <string name="chat_chrome_network_offline">Network disconnected</string>
+    <string name="chat_chrome_status_waiting">Waiting for you</string>
+    <string name="chat_chrome_status_working">Working</string>
+    <string name="chat_chrome_server_unreachable">Could not reach the server</string>
+    <string name="chat_chrome_session_unreachable">Could not connect to this conversation</string>
+    <string name="chat_chrome_signin_refresh_failed">Could not refresh sign-in</string>
+    <string name="chat_chrome_network_offline_hint">Reconnect your device to continue.</string>
+    <string name="chat_chrome_retrying_automatically">Retrying automatically</string>
+    <string name="chat_chrome_hide_details">Hide connection details</string>
+    <string name="chat_chrome_show_details">Show connection details</string>
+</resources>

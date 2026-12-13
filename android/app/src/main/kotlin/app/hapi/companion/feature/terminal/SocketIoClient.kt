@@ -1,9 +1,11 @@
 package app.hapi.companion.feature.terminal
 
+import android.util.Log
 import app.hapi.data.net.Ipv4PreferredDns
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -272,25 +274,57 @@ class SocketIoClient(
 
     private suspend fun openSocket() {
         val token = runCatching { tokenProvider() }.getOrNull()
+        var openError: Throwable? = null
         val nextSocket = synchronized(this) {
             if (closedByUser.get() || givenUp.get() || !foreground || !networkAvailable) return
             val previous = currentSocket
             currentSocket = null
-            previous?.cancel()
+            runCatching { previous?.cancel() }
             // Reset per-attempt loss guard BEFORE opening so consecutive
             // pre-onOpen failures never permanently kill the reconnect loop.
             transportLostHandled.set(false)
             webSocketOpen = false
             namespaceConnected = false
             pendingAuthToken = token
-            val created = httpClient.newWebSocket(
-                Request.Builder().url(SocketIoFrames.websocketUrl(baseUrlProvider())).build(),
-                wireListener,
-            )
-            currentSocket = created
-            created
+            runCatching {
+                httpClient.newWebSocket(
+                    Request.Builder().url(SocketIoFrames.websocketUrl(baseUrlProvider())).build(),
+                    wireListener,
+                )
+            }.onFailure { error ->
+                openError = error
+            }.getOrNull().also { created ->
+                currentSocket = created
+            }
         }
-        startHandshakeTimeout(nextSocket)
+        val error = openError
+        if (error != null) {
+            if (error is CancellationException) throw error
+            handleOpenFailure(error)
+            return
+        }
+        if (nextSocket != null) {
+            startHandshakeTimeout(nextSocket)
+        }
+    }
+
+    private fun handleOpenFailure(error: Throwable) {
+        runCatching { Log.e(LOG_TAG, "Failed to open WebSocket", error) }
+        if (closedByUser.get() || givenUp.get()) return
+        if (!transportLostHandled.compareAndSet(false, true)) return
+        synchronized(this) {
+            currentSocket = null
+            webSocketOpen = false
+            namespaceConnected = false
+            watchdogJob?.cancel()
+            watchdogJob = null
+            handshakeTimeoutJob?.cancel()
+            handshakeTimeoutJob = null
+        }
+        if (!foreground || !networkAvailable) return
+        val backoff = (backoffFirstMs shl reconnectAttempt.coerceAtMost(10)).coerceAtMost(backoffMaxMs)
+        reconnectAttempt++
+        scheduleAttempt(backoff)
     }
 
     @Volatile private var pendingAuthToken: String? = null
@@ -513,6 +547,7 @@ class SocketIoClient(
     internal var nowMs: () -> Long = { System.currentTimeMillis() }
 
     companion object {
+        private const val LOG_TAG = "SocketIoClient"
         private const val NORMAL_CLOSE_CODE = 1000
         private const val DEFAULT_PING_INTERVAL_MS = 25_000L
         private const val DEFAULT_PING_TIMEOUT_MS = 20_000L

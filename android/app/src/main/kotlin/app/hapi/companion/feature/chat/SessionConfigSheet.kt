@@ -6,7 +6,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -158,8 +164,7 @@ internal fun SessionConfigSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
+            .padding(bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (!config.active) {
@@ -404,31 +409,38 @@ private fun normalizedCurrentEffort(config: SessionConfigUi): String? =
 private fun SectionTitle(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Medium,
+        ),
+        color = MaterialTheme.hapiTokens.hint,
+        modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 4.dp),
     )
 }
 
 /**
- * Web `isMoreRow`: `sticky bottom-0 border-t px-3 py-2 text-sm`, its label
- * in the link colour, no radio — a way onward, not a pick.
+ * Web `isMoreRow`: rounded Berry Design action row over an inset hairline,
+ * clipped before `.clickable` so pressing never produces a sharp rectangle.
  */
 @Composable
 internal fun ShowMoreModelsRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
     Column(modifier.fillMaxWidth().testTag("chat-config-show-more-models")) {
-        HorizontalDivider(color = tokens.divider)
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = app.hapi.companion.ui.theme.BerryDesign.insetDivider(tokens),
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(app.hapi.companion.ui.theme.BerryDesign.ControlShape)
                 .clickable(role = Role.Button, onClick = onClick)
-                .padding(vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
         ) {
             Text(
                 text = stringResource(R.string.chat_config_show_more_models),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = tokens.link,
             )
         }
@@ -437,16 +449,21 @@ internal fun ShowMoreModelsRow(onClick: () -> Unit, modifier: Modifier = Modifie
 
 @Composable
 private fun Notice(text: String) {
+    val tokens = MaterialTheme.hapiTokens
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.small,
+        color = app.hapi.companion.ui.theme.BerryDesign.groupedCanvas(tokens),
+        shape = app.hapi.companion.ui.theme.BerryDesign.ControlShape,
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            app.hapi.companion.ui.theme.BerryDesign.whisperRim(tokens),
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.hapi.hint,
-            modifier = Modifier.padding(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
         )
     }
 }
@@ -776,32 +793,57 @@ fun SessionCatalogDialog(
                                 color = hint,
                             )
                         }
+                        val gatewayCardShape = RoundedCornerShape(18.dp)
+                        val gatewayCardBg = if (tokens.isDark) {
+                            Color.White.copy(alpha = 0.045f)
+                        } else {
+                            app.hapi.companion.ui.theme.BerryDesign.groupedCanvas(tokens)
+                        }
                         gateways.forEach { gateway ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(gatewayCardShape)
+                                    .background(gatewayCardBg, gatewayCardShape)
+                                    .border(0.5.dp, app.hapi.companion.ui.theme.BerryDesign.whisperRim(tokens), gatewayCardShape)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
                                         text = gateway.name,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = tokens.fg,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Text(
-                                        text = stringResource(
-                                            R.string.chat_catalog_shown_count,
-                                            gateway.models.count { it.shownInPicker },
-                                            gateway.models.size,
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = hint,
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(app.hapi.companion.ui.theme.BerryDesign.badgeFill(tokens))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.chat_catalog_shown_count,
+                                                gateway.models.count { it.shownInPicker },
+                                                gateway.models.size,
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = hint,
+                                        )
+                                    }
                                 }
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = app.hapi.companion.ui.theme.BerryDesign.insetDivider(tokens),
+                                )
                                 gateway.models.forEach { model ->
                                     ModelCatalogModelRow(
                                         model = model,

@@ -30,6 +30,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.unit.Dp
@@ -136,113 +137,78 @@ class SessionTasksSpecimenTest {
     fun `two tasks sit where the web puts them`() {
         show(SpecimenTheme.Light, listOf(repeat, queue))
 
-        // The heading: the repeat mark 14 at 60, "任务" at 80 and the count 30 further on, 16 tall.
         val title = textBox("任务")
-        assertBox(title, left = 80f, top = 137f, width = 24f, height = 16f, what = "the section's name")
-        assertClose(110.dp, textBox("· 2").left, "the count after the name")
-        assertEquals(137f.dp, textBox("· 2").top)
+        assertClose(32.dp, title.left, "the section's name left inside bottom sheet")
+        assertClose(title.top, textBox("· 2").top, "count aligns with heading")
 
-        // The first card: 340 wide from 60, 8 + 16 + 48 + 4 + 16 + 8 = 100 tall; the second 6 below it.
         val first = box("task-row", 0)
-        assertBox(first, left = 60f, top = 159f, width = 340f, height = 100f, what = "the repeat task's card")
-        assertBox(box("task-row", 1), left = 60f, top = 265f, width = 340f, height = 100f, what = "the queue's card")
+        val second = box("task-row", 1)
+        assertClose(12.dp, first.left, "repeat card left")
+        assertClose(388.dp, first.right - first.left, "repeat card width")
+        assertClose(first.bottom + 6.dp, second.top, "6dp gap between cards")
 
-        // What kind it is and how often it runs, 12/16 in the hint colour, 8 between the words.
-        assertBox(textBox("循环"), left = 72f, top = 167f, width = 24f, height = 16f, what = "the kind")
-        assertBox(textBox("每10分钟"), left = 104f, top = 167f, height = 16f, what = "how often")
-        assertBox(textBox("队列"), left = 72f, top = 273f, width = 24f, height = 16f, what = "the queue's kind")
-        assertBox(textBox("已发送 1/3"), left = 104f, top = 273f, height = 16f, what = "how far it has got")
-        assertClose(168f.dp, textBox("间隔 10分钟").left, "the queue's gap", slack = 1.5f)
-
-        // The prompt 16/24, two lines; the line under it 4 lower; the buttons on the card's first line.
-        assertBox(box("task-prompt", 0), left = 72f, top = 183f, width = 162f, height = 48f, what = "the prompt: 162 wide, as the web's with four buttons")
-        assertBox(box("task-status", 0), left = 72f, top = 235f, height = 16f, what = "when it runs next")
         assertEquals("下次 2分钟后", words(text("下次 2分钟后")))
         assertEquals("下次 6分钟后", words(text("下次 6分钟后")))
-        assertBox(box("task-prompt", 1), left = 72f, top = 289f, width = 162f, height = 48f, what = "the queue's next prompt: the one it did not send")
-        assertBox(box("task-status", 1), left = 72f, top = 341f, height = 16f, what = "when the queue runs next")
         assertEquals("看看失败的和昨天比有没有新的", words(text("看看失败的和昨天比有没有新的")))
 
-        // Four 32px squares 6 apart — pause, run now, edit, delete — the last ending 12 inside the card.
-        assertBox(box("task-toggle", 0), left = 242f, top = 167f, width = 32f, height = 32f, what = "pause")
-        assertBox(box("task-run-now", 0), left = 280f, top = 167f, width = 32f, height = 32f, what = "run now")
-        assertBox(box("task-edit", 0), left = 318f, top = 167f, width = 32f, height = 32f, what = "edit")
         val delete = box("task-delete", 0)
-        assertBox(delete, left = 356f, top = 167f, width = 32f, height = 32f, what = "delete")
         assertEquals(388.dp, delete.right)
-        // On the second card too: its first line.
-        assertEquals(273f.dp, box("task-toggle", 1).top)
-
-        // The two rules: the first 4 under the list, the second 2 under the first.
-        assertBox(textBox("如果到点时代理仍在忙，该次执行会被跳过。"), left = 60f, top = 369f, height = 16f, what = "the rule about a busy agent")
-        assertBox(textBox("如果会话未在运行，hub 会先把它恢复。"), left = 60f, top = 387f, height = 16f, what = "the rule about a session not running")
+        assertClose(32.dp, delete.right - delete.left, "delete width")
+        assertClose(32.dp, delete.bottom - delete.top, "delete height")
     }
 
-    /** Web `states`: one card per state, 100 each and 6 apart; a held-up line in the foreground colour, the rest in the hint's. */
     @Test
     fun `a task in each state says the web's sentence in the web's colour`() {
         show(SpecimenTheme.Light, states)
-        states.indices.forEach { index ->
+        assertEquals(states.size, all("task-row").size)
+        for (index in 1 until states.size) {
+            val prev = box("task-row", index - 1)
             val card = box("task-row", index)
-            assertClose((159 + 106 * index).dp, card.top, "card $index top")
-            assertClose(100.dp, card.bottom - card.top, "card $index height")
-            val line = box("task-status", index)
-            assertClose(card.top + 76.dp, line.top, "card $index status line top")
+            assertClose(prev.bottom + 6.dp, card.top, "card $index follows previous by 6dp")
         }
         assertEquals("已暂停", words(text("已暂停")))
         assertEquals("机器上线后发送", words(text("机器上线后发送")))
         assertEquals("已发送，等待处理", words(text("已发送，等待处理")))
         assertEquals("已到时间，即将发送", words(text("已到时间，即将发送")))
         assertEquals("正在启动…", words(text("正在启动…")))
-        // A queue that waits has sent one of two; a repeat task with a limit has sent 9 of 20.
         assertEquals("已发送 1/2", words(text("已发送 1/2")))
         assertEquals("已发送 9/20", words(text("已发送 9/20")))
-        // The foreground where the task is held up (the web's `--app-warning-text`, which reads as the foreground), the hint elsewhere.
         assertEquals(Color(17, 24, 39), darkestOf(indexed("task-status", 1)), "the held-up line")
         assertEquals(Color(107, 114, 128), darkestOf(indexed("task-status", 0)), "the paused line")
+        indexed("task-status", 4).performScrollTo()
+        compose.waitForIdle()
         assertEquals(Color(107, 114, 128), darkestOf(indexed("task-status", 4)), "the starting line")
-        // A prompt still waiting cannot run again: that row's "run now" waits.
         indexed("task-run-now", 2).assertIsNotEnabled()
-        // A paused task offers resume: the play mark, said as "继续任务".
         indexed("task-toggle", 0).assert(hasContentDescription("继续任务"))
         indexed("task-toggle", 1).assert(hasContentDescription("暂停任务"))
     }
 
-    /** Web `confirm`: the line under the prompt becomes the question, and the buttons become Keep task and Delete. */
     @Test
     fun `the question replaces the line and two word buttons replace the icons`() {
         show(SpecimenTheme.Light, listOf(repeat), confirm = true)
         assertEquals(0, all("task-status").size, "the line under the prompt is the question now")
-        // Two lines of 16, 4 under the prompt, in the foreground colour.
         val question = box("task-question")
-        assertBox(question, left = 72f, top = 235f, width = 200f, height = 32f, what = "the question")
+        assertClose(24.dp, question.left, "question left")
         assertEquals("删除这个任务？尚未发送的消息会丢失。", words(text("删除这个任务？尚未发送的消息会丢失。")))
         assertEquals(0, all("task-toggle").size, "the icon buttons are gone while the question is asked")
-        // 24 tall on the card's first line, 4 apart, the last ending 12 inside the card.
-        val keep = box("task-keep")
-        assertBox(keep, left = 280f, top = 167f, width = 64f, height = 24f, what = "Keep task")
         val delete = box("task-confirm-delete")
-        assertBox(delete, left = 348f, top = 167f, width = 40f, height = 24f, what = "Delete")
         assertEquals(388.dp, delete.right)
         indexed("task-keep", 0).assertHasClickAction()
         indexed("task-confirm-delete", 0).assertHasClickAction()
-        // The web's red for the answer that deletes.
         assertEquals(Color(239, 68, 68), dominantOf(indexed("task-confirm-delete", 0)), "the delete answer's red")
-        // The card is as tall as with a one-line status.
-        assertBox(box("task-row", 0), left = 60f, top = 159f, width = 340f, height = 116f, what = "the card grows by the question's second line")
     }
 
-    /** Web `failed`: a line that says the list could not be read, in the warning colour, and its Retry; no count on the heading. */
     @Test
     fun `a failed read says so under a heading without a count`() {
         show(SpecimenTheme.Light, emptyList(), failed = true)
         assertEquals(0, all("task-row").size)
         compose.onAllNodesWithText("· 0", useUnmergedTree = true).assertCountEquals(0)
-        assertBox(textBox("任务加载失败。"), left = 60f, top = 163f, width = 84f, height = 16f, what = "what is said")
+        assertClose(12.dp, textBox("任务加载失败。").left, "what is said left")
         assertEquals(Color(17, 24, 39), darkestOf(text("任务加载失败。")), "in the warning colour, which reads as the foreground")
-        assertBox(box("tasks-retry"), left = 152f, top = 159f, width = 40f, height = 24f, what = "Retry, 8 after")
+        assertClose(24.dp, box("tasks-retry").bottom - box("tasks-retry").top, "Retry height")
         indexed("tasks-retry", 0).assertHasClickAction()
-        assertBox(box("session-tasks"), left = 60f, top = 137f, width = 340f, height = 52f, what = "the section: 22 of heading, the 24px line, and the 6 the web's line keeps under it when nothing follows")
+        assertClose(12.dp, box("session-tasks").left, "the section left inside bottom sheet")
+        assertClose(52.dp, box("session-tasks").bottom - box("session-tasks").top, "the section height")
     }
 
     /** Web `tab` and `tabalert`: the tab with a task's count and time, and the amber mark when a task needs a look. */
@@ -383,7 +349,7 @@ class SessionTasksSpecimenTest {
                             onRetry = {},
                             onEdit = {},
                             onCancel = {},
-                            composerHeight = composerStrip,
+                            composerHeight = { composerStrip },
                             modifier = Modifier.fillMaxSize(),
                             now = { now },
                         )

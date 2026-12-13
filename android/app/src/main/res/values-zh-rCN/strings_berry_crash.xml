@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_crash_title">最近崩溃日志</string>
+    <string name="berry_crash_expand">展开堆栈</string>
+    <string name="berry_crash_collapse">收起堆栈</string>
+    <string name="berry_crash_copy">复制</string>
+    <string name="berry_crash_clear">清除</string>
+    <string name="berry_crash_copied">崩溃日志已复制</string>
+    <string name="berry_crash_cleared">崩溃日志已清除</string>
+</resources>

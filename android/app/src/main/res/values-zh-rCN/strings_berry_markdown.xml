@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Berry Markdown 批次：GFM 提示块标题、任务列表无障碍状态、代码块复制/展开标签、
+  图片重试提示与公式恢复提示。独立文件维护，四语键集完全一致，不动 strings.xml。
+-->
+<resources>
+    <!-- GFM 语义提示块标题 -->
+    <string name="berry_md_callout_note">注</string>
+    <string name="berry_md_callout_tip">提示</string>
+    <string name="berry_md_callout_important">重要</string>
+    <string name="berry_md_callout_warning">警告</string>
+    <string name="berry_md_callout_caution">注意</string>
+    <!-- GFM 任务列表复选框状态描述 -->
+    <string name="berry_md_task_done">已完成</string>
+    <string name="berry_md_task_todo">未完成</string>
+    <!-- 代码块复制确认与折叠展开条 -->
+    <string name="berry_md_code_copied">已复制</string>
+    <string name="berry_md_code_expand">展开全部（%1$d 行）</string>
+    <string name="berry_md_code_collapse">收起</string>
+    <!-- Markdown 行内图片加载失败重试提示 -->
+    <string name="berry_md_image_retry">点击重试</string>
+    <!-- WebView 渲染进程回收后的公式重载提示 -->
+    <string name="berry_md_math_reload">点击重新渲染公式</string>
+</resources>

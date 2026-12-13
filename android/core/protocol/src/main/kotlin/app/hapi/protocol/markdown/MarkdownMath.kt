@@ -49,8 +49,21 @@ internal object MarkdownMath {
 
     private const val PLACEHOLDER_BASE = 0xE000
     private const val PLACEHOLDER_END = 0xF8FF
+    private const val MAX_SINGLE_DOLLAR_PLAIN_LENGTH = 200
 
     private val LIST_MARKER: Regex = Regex("""^(?:[-+*]|\d{1,9}[.)])[ \t]+""")
+
+    private fun isCjkChar(c: Char): Boolean =
+        c in '\u4E00'..'\u9FFF' ||
+            c in '\u3400'..'\u4DBF' ||
+            c in '\uF900'..'\uFAFF' ||
+            c in '\u3040'..'\u309F' ||
+            c in '\u30A0'..'\u30FF' ||
+            c in '\uAC00'..'\uD7AF' ||
+            c in '\u1100'..'\u11FF'
+
+    private fun isTypicalMathSymbol(c: Char): Boolean =
+        c == '\\' || c == '^' || c == '_' || c == '=' || c == '{' || c == '}'
 
     // ── Result types ─────────────────────────────────────────────────────────
 
@@ -212,11 +225,25 @@ internal object MarkdownMath {
         if (open + 1 >= source.length) return null
         if (source[open + 1].isWhitespace()) return null
         var i = open + 1
+        var hasNewline = false
+        var hasCjk = false
+        var hasMathSymbol = false
+        var hasLatexCommand = false
         while (i < source.length) {
             val c = source[i]
             when {
-                c == '\\' -> i += 2
+                c == '\\' -> {
+                    hasMathSymbol = true
+                    if (i + 1 < source.length) {
+                        val escaped = source[i + 1]
+                        if (escaped.isLetter()) hasLatexCommand = true
+                        if (escaped == '\n') hasNewline = true
+                        if (isCjkChar(escaped)) hasCjk = true
+                    }
+                    i += 2
+                }
                 c == '\n' -> {
+                    hasNewline = true
                     var j = i + 1
                     while (j < source.length && (source[j] == ' ' || source[j] == '\t')) j++
                     if (j >= source.length || source[j] == '\n') return null
@@ -233,11 +260,18 @@ internal object MarkdownMath {
                         !containsProtectedRange(mask, open + 1, i) &&
                         (i + 1 >= source.length || !source[i + 1].isDigit())
                     ) {
+                        val length = i - (open + 1)
+                        if (hasCjk && (hasNewline || !hasLatexCommand)) return null
+                        if (length > MAX_SINGLE_DOLLAR_PLAIN_LENGTH && !hasMathSymbol) return null
                         return i
                     }
                     i += run
                 }
-                else -> i++
+                else -> {
+                    if (isCjkChar(c)) hasCjk = true
+                    if (isTypicalMathSymbol(c)) hasMathSymbol = true
+                    i++
+                }
             }
         }
         return null

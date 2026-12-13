@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_terminal_status_reconnecting">Переподключение…</string>
+    <string name="berry_terminal_reconnecting_banner">Соединение потеряно. Переподключение…</string>
+    <string name="berry_terminal_reconnecting_banner_reason">Переподключение (%1$s)…</string>
+    <string name="berry_terminal_retry_now">Повторить сейчас</string>
+    <string name="berry_terminal_session_load_failed">Не удалось загрузить данные сессии.</string>
+    <string name="berry_terminal_search">Поиск по выводу</string>
+    <string name="berry_terminal_search_placeholder">Найти в терминале…</string>
+    <string name="berry_terminal_search_prev">Предыдущее совпадение</string>
+    <string name="berry_terminal_search_next">Следующее совпадение</string>
+    <string name="berry_terminal_search_close">Закрыть поиск</string>
+    <string name="berry_terminal_enter_fullscreen">Полноэкранный режим</string>
+    <string name="berry_terminal_exit_fullscreen">Выйти из полноэкранного режима</string>
+    <string name="berry_terminal_more_actions">Ещё действия терминала</string>
+    <string name="berry_terminal_font_reset">Сброс</string>
+    <string name="berry_terminal_clear_screen">Очистить экран</string>
+    <string name="berry_terminal_reconnect">Переподключить</string>
+    <string name="berry_terminal_jump_to_bottom">Вниз</string>
+    <string name="berry_terminal_new_output">Есть новый вывод</string>
+    <string name="berry_terminal_keyboard_toggle">Переключить клавиатуру</string>
+    <string name="berry_terminal_more_keys">Доп. клавиши и режим команд</string>
+    <string name="berry_terminal_quick_keys_bar">Быстрые клавиши терминала</string>
+    <string name="berry_terminal_modifier_armed_ctrl">Ctrl активен</string>
+    <string name="berry_terminal_modifier_armed_alt">Alt активен</string>
+    <string name="berry_terminal_actions_section">Действия</string>
+</resources>

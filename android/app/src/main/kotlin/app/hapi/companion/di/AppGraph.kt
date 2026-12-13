@@ -1,8 +1,12 @@
 package app.hapi.companion.di
 
 import android.content.Context
+import android.util.Log
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.BuildConfig
+import app.hapi.companion.CrashLogStore
 import app.hapi.companion.fcm.AppBadgeNotifier
 import app.hapi.companion.fcm.RegisterDeviceWorker
 import app.hapi.companion.feature.directorybrowser.DataStoreDirectoryBrowserPrefs
@@ -83,10 +87,13 @@ import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.protocol.wire.PasskeyLoginResponse
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -118,6 +125,7 @@ data class AuthTerminal(
 /** Process-wide Preferences DataStore (hub roster + app settings + the files page's remembered tab and sort). */
 internal val Context.hapiDataStore by preferencesDataStore(
     name = "hapi_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
     produceMigrations = { context -> listOf(BackupPrefsMigration(context, context.sessionGroupCollapseDataStore)) },
 )
 
@@ -135,8 +143,13 @@ class AppGraph(context: Context) {
 
     private val appContext = context.applicationContext
 
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        runCatching { Log.w("AppGraph", "Uncaught coroutine failure", throwable) }
+        CrashLogStore.recordNonFatal("AppGraph", throwable)
+    }
+
     /** App-lifetime scope; nothing here is ever torn down before the process. */
-    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeExceptionHandler)
 
     /** The protocol-configured Json (lenient, ignores unknown keys). */
     val json: Json = HapiJson
@@ -637,54 +650,53 @@ class AppGraph(context: Context) {
      */
     suspend fun signOut(hubUrl: String) {
         withTimeoutOrNull(UNREGISTER_TIMEOUT_MS) { deviceRegistrar.unregisterHub(hubUrl) }
-        withContext(Dispatchers.IO) { credentialStore.delete(hubUrl) }
+        withContext(Dispatchers.IO) { runCatching { credentialStore.delete(hubUrl) } }
         hubRegistry.removeHub(hubUrl)
     }
 
-    /** Sequential by construction: only the [start] collector calls this. */
-    private suspend fun swapActiveHub(activeHubUrl: String?, fallbackUrls: List<String> = emptyList()) {
-        val previous = mutableActiveHubGraph.value
-        // Every pending snapshot lands *before* the scope that owns the debounce is cancelled:
-        // [HubGraph.close] cancels `HubGraph.scope`, and a write still inside its 500 ms window
-        // would die with it — the same loss the background flush exists to prevent.
-        if (previous != null) {
-            try {
-                previous.flushPersistence()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                // A failed snapshot write only costs the next cold start.
+    private val hubSwapMutex = Mutex()
+
+    /**
+     * Serializes active-hub swaps across the [start] registry collector and
+     * [invalidateActiveHub]. Constructs and publishes the replacement graph
+     * before flushing/closing the previous one so UI and background observers
+     * never touch a closed [HubGraph].
+     */
+    internal suspend fun swapActiveHub(activeHubUrl: String?, fallbackUrls: List<String> = emptyList()) {
+        hubSwapMutex.withLock {
+            val previous = mutableActiveHubGraph.value
+            val next = activeHubUrl?.let { hubUrl ->
+                HubGraph(
+                    hubUrl = hubUrl,
+                    credentialStore = credentialStore,
+                    authEvents = authEvents,
+                    context = appContext,
+                    fallbackUrls = fallbackUrls,
+                    // Machine names are per install, not per hub (web reads one
+                    // localStorage map): the same store survives a hub switch.
+                    machineLabelStore = machineLabelStore,
+                    // The export dialog's format choice is one app-wide
+                    // preference (web localStorage twin), shared by every hub;
+                    // only the fetcher is per-hub.
+                    sessionExportFormatStore = sessionExportFormatStore,
+                    telemetryDevice = telemetryDeviceIdentity.device(),
+                    telemetryAppVersion = telemetryVersion,
+                    // The single production monotonic source, named here rather than
+                    // inherited from a default: a boot uptime that counts through deep
+                    // sleep (`MonotonicClock` — `SystemClock.elapsedRealtime()`). Every
+                    // clock under this graph reads this one, and a test that forgets
+                    // to wire its own gets a compile error instead of a silent zero.
+                    nowMs = MonotonicClock::nowMs,
+                ).also { graph ->
+                    // A hub activated while backgrounded must not burn retries.
+                    if (!isForeground) graph.setLifecycleForeground(false)
+                }
             }
-        }
-        previous?.lastSeenStore?.flushPersistence()
-        previous?.close()
-        mutableActiveHubGraph.value = activeHubUrl?.let { hubUrl ->
-            HubGraph(
-                hubUrl = hubUrl,
-                credentialStore = credentialStore,
-                authEvents = authEvents,
-                context = appContext,
-                fallbackUrls = fallbackUrls,
-                // Machine names are per install, not per hub (web reads one
-                // localStorage map): the same store survives a hub switch.
-                machineLabelStore = machineLabelStore,
-                // The export dialog's format choice is one app-wide
-                // preference (web localStorage twin), shared by every hub;
-                // only the fetcher is per-hub.
-                sessionExportFormatStore = sessionExportFormatStore,
-                telemetryDevice = telemetryDeviceIdentity.device(),
-                telemetryAppVersion = telemetryVersion,
-                // The single production monotonic source, named here rather than
-                // inherited from a default: a boot uptime that counts through deep
-                // sleep (`MonotonicClock` — `SystemClock.elapsedRealtime()`). Every
-                // clock under this graph (hub samples, SSE idle deadlines, quota cache
-                // windows, background eviction) reads this one reading, and a test that
-                // forgets to wire its own gets a compile error instead of a silent zero
-                // (`ClockWiringTest`).
-                nowMs = MonotonicClock::nowMs,
-            ).also { graph ->
-                // A hub activated while backgrounded must not burn retries.
-                if (!isForeground) graph.setLifecycleForeground(false)
+            mutableActiveHubGraph.value = next
+            if (previous != null) {
+                runCatching { previous.lastSeenStore.flushPersistence() }
+                runCatching { previous.messageWindows.flush() }
+                runCatching { previous.close() }
             }
         }
     }

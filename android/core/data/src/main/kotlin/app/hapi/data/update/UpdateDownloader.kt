@@ -44,7 +44,7 @@ class UpdateDownloader(
     suspend fun download(
         update: AvailableUpdate,
         onProgress: (DownloadProgress) -> Unit = {},
-    ): File {
+    ): File = withContext(Dispatchers.IO) {
         val fileName = safeDownloadName(update.apk.name)
         if (!downloadsDir.isDirectory && !downloadsDir.mkdirs() && !downloadsDir.isDirectory) {
             throw UpdateFailureException(UpdateFailure.Storage)
@@ -57,7 +57,7 @@ class UpdateDownloader(
             if (expected != null && !actual.equals(expected, ignoreCase = true)) {
                 throw UpdateFailureException(UpdateFailure.ChecksumMismatch(expected, actual))
             }
-            return promote(part, File(downloadsDir, fileName))
+            promote(part, File(downloadsDir, fileName))
         } catch (failure: Throwable) {
             // Nothing half-written may survive a failed download (a mismatched one included).
             part.delete()

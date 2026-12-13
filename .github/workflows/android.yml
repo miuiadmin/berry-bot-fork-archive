@@ -1,4 +1,7 @@
-name: android
+name: berry-hapi-android
+# Gate for the Berry-HAPI client in `android/` (com.berry.hapi): pure-JVM protocol/data/app tests,
+# a debug assemble and `lintDebug`. No secrets, so it runs on every push and PR that touches it.
+# Upstream's `run.hapi.companion` client is not in this branch — see docs/UPSTREAM.md.
 
 on:
     push:

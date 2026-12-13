@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_crash_title">最新のクラッシュログ</string>
+    <string name="berry_crash_expand">スタックを表示</string>
+    <string name="berry_crash_collapse">スタックを隠す</string>
+    <string name="berry_crash_copy">コピー</string>
+    <string name="berry_crash_clear">消去</string>
+    <string name="berry_crash_copied">クラッシュログをコピーしました</string>
+    <string name="berry_crash_cleared">クラッシュログを消去しました</string>
+</resources>

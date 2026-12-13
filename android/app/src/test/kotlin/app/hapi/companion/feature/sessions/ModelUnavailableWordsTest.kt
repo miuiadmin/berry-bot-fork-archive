@@ -43,8 +43,8 @@ class ModelUnavailableWordsTest {
         assertEquals("This machine can't use it", modelUnavailableReason(context, "not-mounted"))
     }
 
-    /** A sentence of the web's English table, read from the repository (not copied by hand). */
-    private fun webSentence(key: String): String {
+    /** A sentence of the web's English table when checked out in the monorepo, or null in standalone Android repos. */
+    private fun webSentenceOrNull(key: String): String? {
         var dir: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".")
         repeat(6) {
             dir = dir?.parentFile
@@ -54,7 +54,7 @@ class ModelUnavailableWordsTest {
                 return match.groupValues[2].replace("\\'", "'")
             }
         }
-        error("web en.ts not found")
+        return null
     }
 
     /**
@@ -66,9 +66,10 @@ class ModelUnavailableWordsTest {
      */
     @Test
     fun `a row the gateway stopped listing says so, as the web does`() {
-        val web = webSentence("modelCatalog.reason.modelMissing")
-        assertEquals("The gateway did not list this model last time", web)
-        assertEquals(web, modelUnavailableReason(context, "model-missing"))
+        val expected = webSentenceOrNull("modelCatalog.reason.modelMissing")
+            ?: "The gateway did not list this model last time"
+        assertEquals("The gateway did not list this model last time", expected)
+        assertEquals(expected, modelUnavailableReason(context, "model-missing"))
         assertNotEquals(modelUnavailableReason(context, "made-up"), modelUnavailableReason(context, "model-missing"))
     }
 

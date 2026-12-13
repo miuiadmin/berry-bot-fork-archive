@@ -144,15 +144,21 @@ internal fun ScheduleTimePicker(
         },
     )
     val tokens = MaterialTheme.hapiTokens
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(24.dp)
+    val subtleRim = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     Column(
         modifier
             .fillMaxWidth()
-            // The web's `shadow-lg`: 0 10px 15px -3px, 0 4px 6px -4px, a tenth black.
-            .shadow(12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.10f), spotColor = Color.Black.copy(alpha = 0.10f))
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (tokens.isDark) 0.35f else 0.07f),
+                spotColor = Color.Black.copy(alpha = if (tokens.isDark) 0.45f else 0.14f),
+            )
             .clip(shape)
-            .background(tokens.bg)
-            .border(1.dp, tokens.border, shape)
+            .background(tokens.dialogBg, shape)
+            .border(0.5.dp, subtleRim, shape)
             .padding(1.dp)
             .verticalScroll(rememberScrollState())
             .testTag("schedule-panel")
@@ -269,11 +275,13 @@ private val TaskMakerNone = app.hapi.companion.feature.chat.tasks.TaskMaker { _,
 private fun PresetCell(preset: String, pendingSchedule: PendingSchedule?, onSchedule: (PendingSchedule) -> Unit, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
     val selected = pendingSchedule is PendingSchedule.Preset && pendingSchedule.preset == preset
+    val cellShape = RoundedCornerShape(12.dp)
     Box(
         modifier
             .height(38.dp)
-            .border(1.dp, if (selected) PickerBlue else tokens.border, RoundedCornerShape(8.dp))
-            .background(if (selected) PickerBlue else tokens.bg, RoundedCornerShape(8.dp))
+            .clip(cellShape)
+            .border(1.dp, if (selected) PickerBlue else tokens.border, cellShape)
+            .background(if (selected) PickerBlue else tokens.bg, cellShape)
             .clickable(role = Role.Button) { onSchedule(PendingSchedule.Preset(preset)) }
             .testTag("schedule-preset-$preset"),
         contentAlignment = Alignment.Center,

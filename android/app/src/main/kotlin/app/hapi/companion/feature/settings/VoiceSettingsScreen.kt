@@ -277,6 +277,7 @@ internal fun SettingsVoiceContent(
                 if (!credentialsOpen) {
                     SettingsLinkRow(
                         label = stringResource(R.string.settings_voice_credentials_manage),
+                        leadingIcon = HapiIcons.Settings,
                         description = stringResource(
                             if (s.voiceMode == VoiceInputMode.ASSISTANT) R.string.settings_voice_credentials_manage_assistant_hint
                             else R.string.settings_voice_credentials_manage_hint,
@@ -297,8 +298,9 @@ internal fun SettingsVoiceContent(
                 SettingsDivider()
             }
 
-            SettingsRow(
+            SettingsLinkRow(
                 label = stringResource(R.string.settings_voice_language),
+                leadingIcon = HapiIcons.Message,
                 value = languageLabel,
                 onClick = { languagePickerOpen = true },
             )
@@ -307,6 +309,7 @@ internal fun SettingsVoiceContent(
                 SettingsDivider()
                 SettingsLinkRow(
                     label = stringResource(R.string.settings_voice_voice),
+                    leadingIcon = HapiIcons.VoiceAssistant,
                     description = selectedVoiceName,
                     onClick = onOpenVoices,
                 )
@@ -1361,7 +1364,7 @@ private fun PersonaBody(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.hapiTokens.subtleBg.copy(alpha = 0.4f))
+            .background(MaterialTheme.hapiTokens.subtleBg)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,

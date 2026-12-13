@@ -516,6 +516,7 @@ internal fun SettingsGeneralContent(
         SettingsSection(title = null) {
             SettingsLinkRow(
                 label = stringResource(R.string.settings_voice_title),
+                leadingIcon = HapiIcons.VoiceAssistant,
                 description = stringResource(R.string.settings_voice_summary),
                 onClick = onOpenVoice,
                 modifier = Modifier.testTag("settings-voice-link"),
@@ -525,6 +526,7 @@ internal fun SettingsGeneralContent(
         SettingsSection(title = stringResource(R.string.settings_machines)) {
             SettingsLinkRow(
                 label = stringResource(R.string.settings_machines),
+                leadingIcon = HapiIcons.ToolTerminal,
                 description = stringResource(R.string.settings_machines_summary),
                 onClick = onOpenMachines,
             )
@@ -535,6 +537,7 @@ internal fun SettingsGeneralContent(
             val unreachable = hubInfo is HubInfoState.Failed
             SettingsRow(
                 label = stringResource(R.string.settings_hub),
+                leadingIcon = HapiIcons.Settings,
                 value = hubUrl,
                 description = when (val info = hubInfo) {
                     is HubInfoState.Loading -> stringResource(R.string.settings_hub_checking)
@@ -557,6 +560,7 @@ internal fun SettingsGeneralContent(
                 }
                 SettingsRow(
                     label = stringResource(R.string.settings_hub_fallback_urls),
+                    leadingIcon = HapiIcons.ToolEye,
                     value = if (fallbackUrls.isEmpty()) {
                         stringResource(R.string.settings_hub_fallback_urls_none)
                     } else {
@@ -695,6 +699,7 @@ private fun NotificationSettingsSection(
             SettingsDivider()
             SettingsLinkRow(
                 label = stringResource(R.string.settings_notifications_open_settings),
+                leadingIcon = HapiIcons.Settings,
                 onClick = { onShowManualPathChange(!onOpenNotificationSettings()) },
                 modifier = Modifier.testTag("settings-notification-settings-entry"),
             )
@@ -712,6 +717,7 @@ private fun NotificationSettingsSection(
             val blocked = notifications.channels.count { it.blocked }
             SettingsLinkRow(
                 label = stringResource(R.string.settings_notifications_channels),
+                leadingIcon = HapiIcons.Info,
                 value = if (blocked > 0) stringResource(R.string.settings_notifications_channels_blocked, blocked) else null,
                 onClick = onOpenChannels,
                 modifier = Modifier.testTag("settings-notification-channels-entry"),

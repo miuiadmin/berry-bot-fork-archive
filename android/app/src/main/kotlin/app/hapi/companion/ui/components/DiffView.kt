@@ -279,6 +279,7 @@ fun DiffView(
         }
 
         if (hidden > 0 || (expanded && rows.size > compactLineLimit)) {
+            val onTranscriptExpand = app.hapi.companion.feature.chat.LocalOnTranscriptCardExpand.current
             Text(
                 text = if (hidden > 0) {
                     stringResource(R.string.diff_show_more, hidden)
@@ -290,7 +291,11 @@ fun DiffView(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        val next = !expanded
+                        if (next) onTranscriptExpand?.invoke()
+                        expanded = next
+                    }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }

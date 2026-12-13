@@ -7,7 +7,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -51,8 +50,8 @@ class ComposerStatusBarSpecimenTest {
     @Test fun composerLight() = composer(SpecimenTheme.Light)
     @Test fun composerDark() = composer(SpecimenTheme.Dark)
 
-    /** The web reference boxes, measured at 412px: 388 wide; 20 high, or 22 once the context meter hangs lower. */
-    @Test fun theLineIsTheWebBox() {
+    /** The controls keep their width, but an empty strip no longer spends a full text line saying "online". */
+    @Test fun theRowStaysCompactWithAndWithoutControls() {
         show(SpecimenTheme.Light) {
             Column {
                 ComposerStatusBar(
@@ -63,10 +62,8 @@ class ComposerStatusBarSpecimenTest {
             }
         }
         val lines = compose.onAllNodesWithTag("chat-composer-status")
-        lines[0].assertWidthIsEqualTo(388.dp).assertHeightIsAtLeast(22.dp)
-        // …but never a whole pixel more (the meter hangs 6px under the baseline).
-        check(with(compose.density) { lines[0].fetchSemanticsNode().boundsInRoot.height.toDp() } < 23.dp) { "line is too tall" }
-        lines[1].assertWidthIsEqualTo(388.dp).assertHeightIsEqualTo(20.dp)
+        lines[0].assertWidthIsEqualTo(388.dp).assertHeightIsEqualTo(20.dp)
+        lines[1].assertWidthIsEqualTo(388.dp).assertHeightIsEqualTo(4.dp)
         // Inside the context figure's merged node.
         compose.onNodeWithTag("chat-composer-context-meter", useUnmergedTree = true).assertWidthIsEqualTo(40.dp)
             .assertHeightIsEqualTo(4.dp)
@@ -113,7 +110,7 @@ class ComposerStatusBarSpecimenTest {
         check(rights.zip(contexts).all { (right, context) -> right.left - context.right >= 8.dp }) {
             "gaps ${rights.zip(contexts).map { (r, c) -> r.left - c.right }}"
         }
-        // The word grew ("Awaiting your answer" against "online"), so the figure shrank by as much.
+        // The word grew ("Awaiting your answer" against an empty status), so the figure shrank by as much.
         check(contexts[1].w < contexts[0].w) { "figure widths ${contexts.map { it.w }}" }
     }
 

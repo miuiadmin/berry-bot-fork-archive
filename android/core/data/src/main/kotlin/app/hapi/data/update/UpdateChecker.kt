@@ -13,7 +13,7 @@ import okhttp3.Request
 
 /**
  * "Is there a newer build than the one running?" against the fork's public
- * release feed (distribution repository `miuiadmin/berry-hapi-android`).
+ * release feed (distribution repository `miuiadmin/berry-bot`).
  *
  * The answer is decided by the *asset name*, not by the tag: an APK is
  * `…-<versionCode>.apk`, so the trailing integer compared against this build's
@@ -68,7 +68,7 @@ class UpdateChecker(
     companion object {
         /** `GET /repos/{owner}/{repo}/releases/latest` of the distribution repository. */
         const val RELEASE_LATEST_URL: String =
-            "https://api.github.com/repos/miuiadmin/berry-hapi-android/releases/latest"
+            "https://api.github.com/repos/miuiadmin/berry-bot/releases/latest"
     }
 }
 

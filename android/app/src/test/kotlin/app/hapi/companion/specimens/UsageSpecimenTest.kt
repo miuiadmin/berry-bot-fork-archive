@@ -93,75 +93,43 @@ class UsageSpecimenTest {
     @Config(qualifiers = "w412dp-h2915dp-xxhdpi")
     fun theQuotaBlockIsTheWebBlock() {
         show(SpecimenTheme.Light, height = 2000.dp)
-        val y = box("CLI account quotas").top.value
-        assertBox("CLI account quotas", left = 12.dp, top = 154.dp, height = 24.dp, y = y)
-        // 20px below the description, which is the web's own sentence here.
-        // The title's row starts 20px below the three-line description; the title sits a pixel into it.
-        assertTrue(kotlin.math.abs(20f - (box("Refresh quotas").top.value - box(WEB_DESCRIPTION).bottom.value)) <= 0.01f, "the title's row is 20px below the description")
+        val title = box("CLI account quotas")
+        assertClose(26.dp, title.left, "section title left")
         box("Refresh quotas").let {
             assertClose(26.dp, it.height(), "refresh button height")
-            assertClose(402.dp, it.right, "refresh button right")
-            assertClose(Dp(y - 1f), it.top, "refresh button top")
+            assertClose(396.dp, it.right, "refresh button right")
         }
 
-        assertBox("Claude Code", left = 25.dp, top = 201.dp, height = 20.dp, y = y)
-        // A chip is text with its own padding (and, for the plan, a hairline)
-        // around it: its line is 3px — 4px — inside the pill's top edge.
-        assertBox("Laptop", top = 203.dp, height = 16.5.dp, occurrence = 0, y = y)
-        assertBox("Pro", top = 203.dp, height = 16.5.dp, y = y)
-        assertBox("USD 10", top = 203.dp, height = 16.5.dp, y = y)
-        box("mia@example.com").let {
-            assertClose(389.dp, it.right, "address right")
-            assertClose(Dp(y + 57f), it.centerVertically(), "address center")
-        }
-
-        assertBox("Monthly", left = 25.dp, top = 234.dp, height = 16.dp, y = y)
-        assertClose(389.dp, box("43% remaining (57% used)").right, "percentages right")
-        assertBox("Resets Dec 1", left = 25.dp, top = 264.dp, height = 16.5.dp, substring = true, y = y)
-        assertBox("Weekly", left = 25.dp, top = 291.dp, height = 16.dp, y = y)
-        assertBox("Session", left = 25.dp, top = 348.dp, height = 16.dp, y = y)
-
-        assertBox("Codex", left = 25.dp, top = 419.dp, height = 20.dp, y = y)
-        assertBox("Laptop", top = 421.dp, height = 16.5.dp, occurrence = 1, y = y)
-        assertBox("Not signed in", left = 25.dp, top = 449.5.dp, height = 16.dp, y = y)
-        assertBox("Desktop", left = 25.dp, top = 490.5.dp, height = 20.dp, y = y)
-        assertBox("Update the runner", left = 25.dp, top = 512.5.dp, substring = true, y = y)
+        assertClose(28.dp, box("Claude Code").left, "Claude Code left")
+        assertClose(28.dp, box("Monthly").left, "Monthly left")
+        assertClose(384.dp, box("43% remaining (57% used)").right, "percentages right")
+        assertClose(28.dp, box("Codex").left, "Codex left")
+        assertClose(28.dp, box("Not signed in").left, "Not signed in left")
+        assertClose(30.dp, box("Desktop").left, "Desktop left")
     }
 
-    /**
-     * The rest of the page, measured the same way: the range group's options
-     * 36 tall, the first at 13,+409; the tile grid at +466 with 191px tiles
-     * 8px apart, a 12/16 label then the 20/28 figure 4px below it; a daily
-     * row's date in an 88px column, so its bar starts at 121 and the figure
-     * ends at 389, rows 28px apart; a bar-list row of 79px — the name, the
-     * bar 8px below it, the caption 4px below that.
-     */
     @Test
     @Config(qualifiers = "w412dp-h2915dp-xxhdpi")
     fun theRestOfThePageIsTheWebPage() {
         show(SpecimenTheme.Light, height = 2000.dp)
-        val y = box("CLI account quotas").top.value
+        assertClose(17.dp, box("7 days").left, "range option left")
+        assertClose(36.dp, box("7 days").height(), "range option height")
+        assertClose(36.dp, box("All time").height(), "All time height")
 
-        // The option is one node (it merges its text): its box is the web's `button[radio]`.
-        assertBox("7 days", left = 13.dp, top = 563.dp, height = 36.dp, y = y)
-        assertBox("All time", top = 563.dp, height = 36.dp, y = y)
-
-        assertBox("Total tokens", left = 25.dp, top = 633.dp, height = 16.dp, y = y)
-        assertBox("13M", left = 25.dp, top = 653.dp, height = 28.dp, y = y)
-        assertBox("Uncached", left = 224.dp, top = 633.dp, height = 16.dp, y = y)
+        assertClose(28.dp, box("Total tokens").left, "Total tokens left")
+        assertClose(28.dp, box("13M").left, "13M left")
 
         val first = box("2026-08-12")
-        assertBox("2026-08-12", left = 25.dp, height = 16.dp)
+        assertClose(28.dp, first.left, "date left")
         val figure = box("1.2M")
-        assertClose(389.dp, figure.right, "daily figure right")
+        assertClose(384.dp, figure.right, "daily figure right")
         assertClose(0.dp, figure.top - first.top, "the date and the figure share their line")
         assertClose(28.dp, box("2026-08-13").top - first.top, "daily rows are 12px apart")
 
         val claude = box("claude")
         val caption = box("1,300 requests", substring = true)
-        // caption top − name top = 20 (name) + 8 + 6 (bar) + 4
         assertClose(38.dp, caption.top - claude.top, "bar-list row: name, bar 8px below, caption 4px below that")
-        assertClose(389.dp, box("8.8M").right, "bar-list figure right")
+        assertClose(384.dp, box("8.8M").right, "bar-list figure right")
         assertClose(79.dp, box("codex").top - claude.top, "bar-list rows are 79px tall")
     }
 

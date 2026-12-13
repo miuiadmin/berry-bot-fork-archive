@@ -851,4 +851,38 @@ class MarkdownMathTest {
         assertEquals(listOf("E = mc^2"), document.collect<MathBlockNode>().map { it.latex })
         assertNoPlaceholderTokens(document)
     }
+
+    @Test
+    fun `does not swallow multiline or prose CJK between single dollars as math`() {
+        val multiline = parse("请检查\$VAR1的取值\n这里是跨行中文说明，再看\$VAR2是否一致")
+        assertEquals(0, multiline.mathInlines().size + multiline.mathBlocks().size)
+        assertTrue(multiline.allText().contains("\$VAR1"))
+        assertTrue(multiline.allText().contains("\$VAR2"))
+        assertNoPlaceholderTokens(multiline)
+
+        val singleLine = parse("把\$FOO改掉，顺便把\$BAR也检查一下")
+        assertEquals(0, singleLine.mathInlines().size + singleLine.mathBlocks().size)
+        assertTrue(singleLine.allText().contains("\$FOO"))
+        assertNoPlaceholderTokens(singleLine)
+
+        val japaneseAndKorean = parse("確認\$A\n日本語テスト\$B と \$C\n한국어테스트\$D")
+        assertEquals(0, japaneseAndKorean.mathInlines().size + japaneseAndKorean.mathBlocks().size)
+        assertNoPlaceholderTokens(japaneseAndKorean)
+    }
+
+    @Test
+    fun `does not swallow long non-math prose over 200 chars between single dollars`() {
+        val filler = "plain prose words without math operators ".repeat(6)
+        val document = parse("prefix \$start $filler end\$ suffix")
+        assertEquals(0, document.mathInlines().size + document.mathBlocks().size)
+        assertTrue(document.allText().contains("\$start"))
+        assertNoPlaceholderTokens(document)
+    }
+
+    @Test
+    fun `still renders single-line inline math with LaTeX command and CJK text`() {
+        val document = parse("公式 \$\\text{速度} = v\$ 成立。")
+        assertEquals(listOf("\\text{速度} = v"), document.mathInlines().map { it.latex })
+        assertNoPlaceholderTokens(document)
+    }
 }

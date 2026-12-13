@@ -208,7 +208,7 @@ fun SessionExportDialog(
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape,
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
@@ -231,7 +231,7 @@ fun SessionExportDialog(
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape,
                     ) {
                         Text(
                             text = error,
@@ -313,7 +313,7 @@ private fun SessionExportFormatOption(
         } else {
             MaterialTheme.colorScheme.onSurface
         },
-        shape = RoundedCornerShape(8.dp),
+        shape = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlShape,
     ) {
         Row(
             modifier = Modifier

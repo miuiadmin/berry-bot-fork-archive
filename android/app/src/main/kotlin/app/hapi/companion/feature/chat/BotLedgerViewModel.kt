@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 interface BotLedgerGateway {
     suspend fun getBot(botId: String): BotSummary
     suspend fun updatePaused(botId: String, paused: Boolean): BotSummary
+    suspend fun updatePurpose(botId: String, purpose: String): BotSummary
     suspend fun archiveBot(botId: String)
     suspend fun listItems(botId: String): List<BotItem>
     suspend fun createItem(botId: String, request: CreateBotItemRequest)
@@ -61,6 +62,15 @@ class HubBotLedgerGateway(
             botStore.updateBot(botId, UpdateBotRequest(paused = paused))
         } else {
             api.updateBot(botId, UpdateBotRequest(paused = paused)).bot
+        }
+    }
+
+    override suspend fun updatePurpose(botId: String, purpose: String): BotSummary = withContext(ioDispatcher) {
+        val request = UpdateBotRequest(purpose = purpose)
+        if (botStore != null) {
+            botStore.updateBot(botId, request)
+        } else {
+            api.updateBot(botId, request).bot
         }
     }
 
@@ -129,6 +139,7 @@ data class BotLedgerUiState(
     val busyItems: Set<String> = emptySet(),
     val pauseBusy: Boolean = false,
     val pauseError: String? = null,
+    val purposeBusy: Boolean = false,
     val archiveBusy: Boolean = false,
     val actionError: LedgerActionErrorUi? = null,
     val hasLoadedSnapshot: Boolean = false,
@@ -341,6 +352,25 @@ class BotLedgerViewModel(
     // confirmed write. Capture failures so an ordinary parent Job is safe too.
     private suspend fun <T> inLedgerScope(write: suspend () -> T): T =
         scope.async { runCatching { write() } }.await().getOrThrow()
+
+    suspend fun updatePurpose(purpose: String): Unit = inLedgerScope {
+        val trimmed = purpose.trim()
+        synchronized(stateLock) {
+            if (mutableState.value.purposeBusy) return@inLedgerScope
+            mutableState.update { it.copy(purposeBusy = true) }
+        }
+        try {
+            val updated = gateway.updatePurpose(botId, trimmed)
+            synchronized(stateLock) {
+                botRevision++
+                mutableState.update { cur ->
+                    if (updated.isAtLeastAsNewAs(cur.bot)) cur.copy(bot = updated) else cur
+                }
+            }
+        } finally {
+            mutableState.update { it.copy(purposeBusy = false) }
+        }
+    }
 
     suspend fun archiveBot(): Unit = inLedgerScope {
         synchronized(stateLock) {

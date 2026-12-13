@@ -2800,6 +2800,43 @@ class SessionListViewModelTest {
     }
 
     @Test
+    fun `bots section fold restores from prefs writes back on toggle and stays open under filters`() = runTest {
+        val prefs = InMemorySessionGroupCollapsePrefs()
+        val sessions = FakeSessionStore().apply {
+            set(summary("s1", updatedAt = 900, name = "deploy fix", path = "/repo/app"))
+        }
+        val (first) = buildViewModel(sessions, groupCollapsePrefs = prefs)
+        assertFalse(first.uiState.first { it.rows.size == 1 }.botsCollapsed)
+
+        first.setBotsSectionCollapsed(true)
+        assertTrue(first.uiState.first { it.botsCollapsed }.botsCollapsed)
+        runCurrent()
+        assertEquals(mapOf("bots" to true), prefs.sections("hub-test").first())
+
+        // A fresh ViewModel restores the saved Bots fold from prefs.
+        val (restored) = buildViewModel(sessions, groupCollapsePrefs = prefs)
+        assertTrue(restored.uiState.first { it.botsCollapsed }.botsCollapsed)
+
+        // Filtering forces the Bots section open and refuses writes.
+        restored.setSearchQuery("deploy")
+        val filtering = restored.uiState.first { it.isFiltering }
+        assertFalse(filtering.botsCollapsed)
+        restored.setBotsSectionCollapsed(false)
+        runCurrent()
+        assertEquals(mapOf("bots" to true), prefs.sections("hub-test").first())
+
+        // Clearing the filter brings the saved fold back.
+        restored.setSearchQuery("")
+        assertTrue(restored.uiState.first { !it.isFiltering }.botsCollapsed)
+
+        // Expanding while unfiltered writes false through to prefs.
+        restored.setBotsSectionCollapsed(false)
+        assertFalse(restored.uiState.first { !it.botsCollapsed }.botsCollapsed)
+        runCurrent()
+        assertEquals(mapOf("bots" to false), prefs.sections("hub-test").first())
+    }
+
+    @Test
     fun `every filter is isFiltering, not just the search box`() = runTest {
         val sessions = FakeSessionStore().apply {
             set(summary("a", updatedAt = 900, active = true, path = "/repo/quiet"))

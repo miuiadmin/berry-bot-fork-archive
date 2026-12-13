@@ -186,3 +186,22 @@ val DIRECT_KEY_PAGES: Map<String, List<QuickInput>> = linkedMapOf(
 
 /** Page ids in display order (web `DIRECT_KEY_PAGE_IDS`). */
 val DIRECT_KEY_PAGE_IDS: List<String> = DIRECT_KEY_PAGES.keys.toList()
+
+/**
+ * Single-row mobile accessory keys shown by default above the IME:
+ * Esc | Tab | Ctrl(sticky) | Alt(sticky) | Ctrl+C | ↑ | ↓ | ← | → | | | / | -
+ */
+val COMPACT_QUICK_BAR_KEYS: List<QuickInput> = listOf(
+    QuickInput("Esc", "\u001b", "Escape"),
+    QuickInput("Tab", "\t", "Tab"),
+    QuickInput("Ctrl", description = "Control", modifier = MODIFIER_CTRL),
+    QuickInput("Alt", description = "Alternate", modifier = MODIFIER_ALT),
+    QuickInput("Ctrl+C", "\u0003", "Interrupt process"),
+    QuickInput("↑", "\u001b[A", "Arrow up"),
+    QuickInput("↓", "\u001b[B", "Arrow down"),
+    QuickInput("←", "\u001b[D", "Arrow left"),
+    QuickInput("→", "\u001b[C", "Arrow right"),
+    QuickInput("|", "|", "Pipe"),
+    QuickInput("/", "/", "Forward slash"),
+    QuickInput("-", "-", "Hyphen"),
+)

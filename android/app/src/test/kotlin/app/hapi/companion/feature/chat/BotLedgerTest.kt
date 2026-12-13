@@ -57,16 +57,27 @@ private class FakeLedgerGateway(
     val created = mutableListOf<CreateBotItemRequest>()
     val comments = mutableListOf<Pair<String, String>>()
     val patches = mutableListOf<Pair<String, UpdateBotItemRequest>>()
+    val purposeCalls = mutableListOf<String>()
     var pausedCalls = mutableListOf<Boolean>()
     var readBot: suspend () -> BotSummary = { bot }
+    var eventsByItemId: (String) -> List<BotItemEvent> = { itemId ->
+        listOf(BotItemEvent(id = 1L, itemId = itemId, seq = 1, kind = "created", actor = "bot"))
+    }
+    var updatePurposeHandler: suspend (String) -> BotSummary = { purpose ->
+        purposeCalls += purpose
+        bot = bot.copy(purpose = purpose, updatedAt = bot.updatedAt + 1)
+        bot
+    }
+    var archiveHandler: suspend () -> Unit = {}
 
     override suspend fun getBot(botId: String): BotSummary = readBot()
     override suspend fun updatePaused(botId: String, paused: Boolean): BotSummary {
         pausedCalls += paused
-        bot = bot.copy(state = if (paused) "paused" else "active")
+        bot = bot.copy(state = if (paused) "paused" else "active", updatedAt = bot.updatedAt + 1)
         return bot
     }
-    override suspend fun archiveBot(botId: String) = Unit
+    override suspend fun updatePurpose(botId: String, purpose: String): BotSummary = updatePurposeHandler(purpose)
+    override suspend fun archiveBot(botId: String) = archiveHandler()
     override suspend fun listItems(botId: String): List<BotItem> = items.toList()
     override suspend fun createItem(botId: String, request: CreateBotItemRequest) {
         created += request
@@ -79,7 +90,7 @@ private class FakeLedgerGateway(
         comments += itemId to text
     }
     override suspend fun listItemEvents(botId: String, itemId: String): List<BotItemEvent> =
-        listOf(BotItemEvent(id = 1L, itemId = itemId, seq = 1, kind = "created", actor = "bot"))
+        eventsByItemId(itemId)
     override suspend fun getNeedsYou(botId: String): List<NeedsYouEntry> = needsYou.toList()
     override suspend fun listWorkers(botId: String): List<BotWorker> = workers
 }
@@ -112,9 +123,28 @@ class BotLedgerTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("Ledger").assertIsDisplayed()
+        compose.onNodeWithTag("bot-ledger-bar-status-dot", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("bot-ledger-bar-working", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("bot-ledger-bar-workers", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("bot-ledger-bar-badge", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("bot-ledger-bar").performClick()
         assertEquals(1, clicks)
+    }
+
+    @Test
+    fun `BotLedgerBar shows paused amber status tag`() {
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                BotLedgerBar(
+                    bot = sampleBot().copy(state = "paused"),
+                    active = true,
+                    onToggle = {},
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("bot-ledger-bar-status-tag", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Paused", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -377,6 +407,152 @@ class BotLedgerTest {
         }
     }
 
+    @Test
+    fun `editing purpose uses centered EditBotPurposeDialog and updates bot`() {
+        val gateway = FakeLedgerGateway(sampleBot().copy(purpose = "Old mission"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val viewModel = BotLedgerViewModel("b1", gateway, scope, initialBot = gateway.bot)
+            runBlocking { viewModel.refreshNow() }
+            mountContent(viewModel)
+
+            compose.onNodeWithText("Old mission").assertIsDisplayed()
+            compose.onNodeWithTag("bot-purpose-edit-button").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithTag("bot-edit-purpose-dialog").assertIsDisplayed()
+            compose.onNodeWithTag("bot-edit-purpose-count").assertIsDisplayed()
+            compose.onNodeWithTag("bot-edit-purpose-input").performTextReplacement("Ship clean releases")
+            compose.onNodeWithTag("bot-edit-purpose-save").performClick()
+            compose.waitForIdle()
+
+            compose.onNodeWithTag("bot-edit-purpose-dialog").assertDoesNotExist()
+            compose.onNodeWithText("Ship clean releases").assertIsDisplayed()
+            assertEquals(listOf("Ship clean releases"), gateway.purposeCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `overflow menu and archive confirmation use centered dialogs with inline error`() {
+        val gateway = FakeLedgerGateway(sampleBot()).apply {
+            archiveHandler = { throw IllegalStateException("Archive refused") }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val viewModel = BotLedgerViewModel("b1", gateway, scope, initialBot = gateway.bot)
+            runBlocking { viewModel.refreshNow() }
+            mountContent(viewModel)
+
+            compose.onNodeWithTag("bot-ledger-more-button").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithTag("bot-ledger-more-dialog").assertIsDisplayed()
+            compose.onNodeWithTag("bot-ledger-archive-button").performClick()
+            compose.waitForIdle()
+
+            compose.onNodeWithTag("bot-ledger-archive-dialog").assertIsDisplayed()
+            compose.onNodeWithTag("bot-ledger-archive-confirm").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithTag("hapi-dialog-error").assertIsDisplayed()
+            compose.onNodeWithText("Archive refused").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `paused banner offers one-tap resume and config card shows bot metadata`() {
+        val gateway = FakeLedgerGateway(
+            sampleBot().copy(
+                state = "paused",
+                model = "claude-sonnet",
+                permissionMode = "bypassPermissions",
+            ),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val viewModel = BotLedgerViewModel("b1", gateway, scope, initialBot = gateway.bot)
+            runBlocking { viewModel.refreshNow() }
+            mountContent(viewModel)
+
+            compose.onNodeWithTag("bot-ledger-paused-banner").assertIsDisplayed()
+            compose.onNodeWithTag("bot-config-toggle").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithTag("bot-config-body").assertIsDisplayed()
+            compose.onNodeWithText("claude-sonnet").assertIsDisplayed()
+            compose.onNodeWithText("Yolo").assertIsDisplayed()
+            compose.onNodeWithTag("bot-config-homedir").assertIsDisplayed()
+            compose.onNodeWithTag("bot-config-copy-homedir").assertIsDisplayed().performClick()
+
+            compose.onNodeWithTag("bot-ledger-paused-resume-button").performClick()
+            compose.waitForIdle()
+            assertEquals(listOf(false), gateway.pausedCalls)
+            compose.onNodeWithTag("bot-ledger-paused-banner").assertDoesNotExist()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `expanded item renders timeline events and mark done secondary confirmation`() {
+        val work = BotItem("w1", "b1", "s-home", 1, "Deploy canary", "working", detail = "Check metrics")
+        val gateway = FakeLedgerGateway(sampleBot(), items = mutableListOf(work)).apply {
+            eventsByItemId = {
+                listOf(
+                    BotItemEvent(id = 10L, itemId = "w1", seq = 1, kind = "created", actor = "user", text = "Kick off canary", createdAt = 1_700_000_000_000L),
+                    BotItemEvent(id = 11L, itemId = "w1", seq = 2, kind = "comment", actor = "bot", text = "All checks green", createdAt = 1_700_000_060_000L),
+                    BotItemEvent(id = 12L, itemId = "w1", seq = 3, kind = "status", actor = "system", text = "", createdAt = 1_700_000_120_000L),
+                )
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val viewModel = BotLedgerViewModel("b1", gateway, scope, initialBot = gateway.bot)
+            runBlocking { viewModel.refreshNow() }
+            mountContent(viewModel)
+
+            compose.onNodeWithTag("bot-tab-in-progress").performClick()
+            compose.onNodeWithTag("bot-item-expand-1").performClick()
+            compose.waitForIdle()
+
+            compose.onNodeWithTag("bot-item-timeline-w1").assertIsDisplayed()
+            compose.onNodeWithTag("bot-event-10").assertIsDisplayed()
+            compose.onNodeWithTag("bot-event-body-10").assertIsDisplayed()
+            compose.onNodeWithText("Kick off canary").assertIsDisplayed()
+            compose.onNodeWithTag("bot-event-11").assertIsDisplayed()
+            compose.onNodeWithText("All checks green").assertIsDisplayed()
+            compose.onNodeWithTag("bot-event-12").assertIsDisplayed()
+
+            // First click arms Mark done, second click confirms.
+            compose.onNodeWithTag("bot-item-done-w1").performClick()
+            compose.onNodeWithText("Confirm done?").assertIsDisplayed()
+            compose.onNodeWithTag("bot-item-done-w1").performClick()
+            compose.waitForIdle()
+            assertEquals(listOf("w1" to UpdateBotItemRequest(status = "done")), gateway.patches)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `empty in progress tab offers CTA that opens new item form`() {
+        val gateway = FakeLedgerGateway(sampleBot())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val viewModel = BotLedgerViewModel("b1", gateway, scope, initialBot = gateway.bot)
+            runBlocking { viewModel.refreshNow() }
+            mountContent(viewModel)
+
+            compose.onNodeWithTag("bot-tab-in-progress").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithTag("bot-empty-new-item-cta").assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            compose.onNodeWithTag("bot-new-item-form").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun mountContent(
         viewModel: BotLedgerViewModel,
         modifier: Modifier = Modifier,
@@ -390,9 +566,11 @@ class BotLedgerTest {
                         onDismiss = {},
                         onOpenSession = onOpenSession,
                         onRetry = { viewModel.refresh(showLoading = true) },
+                        onRefresh = { viewModel.refresh(showLoading = false) },
                         onSelectTab = viewModel::setTab,
                         onTogglePaused = viewModel::togglePaused,
-                        onArchiveBot = {},
+                        onUpdatePurpose = viewModel::updatePurpose,
+                        onArchiveBot = viewModel::archiveBot,
                         onSetAddingItem = viewModel::setAddingItem,
                         onSetDraft = viewModel::setDraft,
                         onCreateItem = viewModel::createItem,

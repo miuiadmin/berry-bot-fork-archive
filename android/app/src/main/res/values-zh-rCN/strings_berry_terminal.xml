@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="berry_terminal_status_reconnecting">重连中…</string>
+    <string name="berry_terminal_reconnecting_banner">连接已断开，正在自动重连…</string>
+    <string name="berry_terminal_reconnecting_banner_reason">正在重连（%1$s）…</string>
+    <string name="berry_terminal_retry_now">立即重试</string>
+    <string name="berry_terminal_session_load_failed">会话详情加载失败。</string>
+    <string name="berry_terminal_search">搜索输出</string>
+    <string name="berry_terminal_search_placeholder">在终端中搜索…</string>
+    <string name="berry_terminal_search_prev">上一个匹配</string>
+    <string name="berry_terminal_search_next">下一个匹配</string>
+    <string name="berry_terminal_search_close">关闭搜索</string>
+    <string name="berry_terminal_enter_fullscreen">进入沉浸全屏</string>
+    <string name="berry_terminal_exit_fullscreen">退出全屏</string>
+    <string name="berry_terminal_more_actions">更多终端操作</string>
+    <string name="berry_terminal_font_reset">重置</string>
+    <string name="berry_terminal_clear_screen">清屏</string>
+    <string name="berry_terminal_reconnect">手动重连</string>
+    <string name="berry_terminal_jump_to_bottom">回到底部</string>
+    <string name="berry_terminal_new_output">有新输出</string>
+    <string name="berry_terminal_keyboard_toggle">切换键盘</string>
+    <string name="berry_terminal_more_keys">更多按键与命令模式</string>
+    <string name="berry_terminal_quick_keys_bar">终端快捷按键栏</string>
+    <string name="berry_terminal_modifier_armed_ctrl">Ctrl 已激活</string>
+    <string name="berry_terminal_modifier_armed_alt">Alt 已激活</string>
+    <string name="berry_terminal_actions_section">终端操作</string>
+</resources>

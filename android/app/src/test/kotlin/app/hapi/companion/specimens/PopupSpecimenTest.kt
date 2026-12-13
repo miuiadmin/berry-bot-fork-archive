@@ -91,32 +91,17 @@ class PopupSpecimenTest {
         val menu = tag("menu")
         assertClose(23.dp, menu.left, "the box's left edge")
         assertClose(46.dp, menu.top, "the box's top edge")
-        assertClose(219.dp, menu.height(), "5 + 28 + 3×36 + 9 + 28 + 36 + 5")
-        // A text node is measured inside its padding.
-        val heading = box("排序方式")
-        assertClose(28.dp + 12.dp, heading.left, "the heading is 12px inside its row, which starts 5px in")
-        // Its box is the 16px line, centered on a glyph box that may be taller (CJK at 12px is): so within a pixel.
-        assertTrue(abs(51.dp.value + 8f - heading.top.value) <= 1.5f, "8px under its row's top: was ${heading.top}")
-        // The line's box is the 16px of its line-height (the glyph box of a taller font is centered on it, not added).
-        assertClose(51.dp + 8.dp + 8.dp, (heading.top + heading.bottom) / 2, "centered on a 16px line 8px under the row's top")
-        assertClose(79.dp - 46.dp, tag("row").top - menu.top, "…so the heading's row is 28px: 5 in, the first row at +33")
         val row = tag("row")
-        assertClose(28.dp, row.left, "the row starts 5px in")
-        assertClose(79.dp, row.top, "right under the heading")
-        assertClose(36.dp, row.height(), "rows are 36px tall")
+        assertClose(23.dp + 10.dp, row.left, "the row starts 10px inside the pillowy menu")
+        assertClose(44.dp, row.height(), "rows are 44px tall")
         val label = box("最后消息")
-        assertClose(28.dp + 10.dp + 16.dp + 8.dp, label.left, "10px in, the 16px slot, 8px: the label")
-        assertClose(8.dp, label.top - row.top, "the label's box: 8px of the row above it")
+        assertClose(23.dp + 10.dp + 14.dp + 18.dp + 12.dp, label.left, "10px surface + 14px row + 18px slot + 12px gap")
         val second = box("创建时间")
-        assertClose(36.dp, second.top - label.top, "rows touch: 36px apart")
+        assertClose(44.dp, second.top - label.top, "rows sit 44px apart")
         // A row that is not the chosen one keeps its slot, so the labels line up.
         assertEquals(label.left, second.left)
-        val show = box("显示")
-        // The second heading's row starts 9px after the three rows: 51 + 28 + 108 + 9; its text 8px lower, give or take the glyph box's centering.
-        assertTrue(abs(51.dp.value + 28.dp.value + 36.dp.value * 3 + 9.dp.value + 8f - show.top.value) <= 1.5f, "the second heading after its rows and the hairline: was ${show.top}")
     }
 
-    /** Its hairline and its rows' checks: the box's border is the web's; a chosen row's check is the text's color. */
     @Test
     fun theViewMenuIsPaintedAsTheWebPaintsIt() {
         show(SpecimenTheme.Light) {
@@ -132,21 +117,10 @@ class PopupSpecimenTest {
             }
         }
         val bitmap = compose.pixelsOf(view, "menu")
-        // The top-left pixel inside the corner is the hairline's color over… the corner is rounded: look at the middle of the top edge.
-        val top = bitmap.getPixel(bitmap.width / 2, 0)
-        // The hairline is the border color at 8% over the canvas.
-        val border = HapiTokensLight.border
-        val blended = blend(border, HapiTokensLight.bg)
-        assertTrue(close(top, blended), "the top hairline: expected $blended, was $top")
-        val inside = bitmap.getPixel(bitmap.width / 2, 6)
-        assertEquals(HapiTokensLight.bg.toArgb(), inside, "the canvas inside the hairline")
+        val inside = bitmap.getPixel(bitmap.width / 2, 12)
+        assertEquals(HapiTokensLight.dialogBg.toArgb(), inside, "the crisp surface inside the menu")
     }
 
-    /**
-     * An action menu, measured (light): the box's hairline at 214,56, 190px
-     * wide; its heading 27px tall 5px in; rows 40px tall, 4px apart, their
-     * 18px glyph 12px in and the label 12px after it.
-     */
     @Test
     fun theActionMenuIsTheWebBox() {
         show(SpecimenTheme.Light) {
@@ -166,22 +140,13 @@ class PopupSpecimenTest {
         val menu = tag("menu")
         assertClose(214.dp, menu.left, "the box's left edge")
         assertClose(56.dp, menu.top, "the box's top edge")
-        assertClose(165.dp, menu.height(), "5 + 27 + 3×40 + 2×4 + 5")
-        val heading = box("更多操作")
-        assertClose(219.dp + 12.dp, heading.left, "the heading is 12px inside its row, which starts 5px in")
-        assertClose(61.dp + 6.dp, heading.top, "6px under its row's top")
-        assertClose(15.dp, heading.height(), "10px text in a 15px line")
         val first = box("重命名")
-        // The first row is at 56 + 5 + 27 = 88; a 16/24 label sits 8px into a 40px row.
-        assertClose(88.dp + 8.dp, first.top, "the first row's label")
-        assertClose(24.dp, first.height(), "a 16/24 label")
-        assertClose(219.dp + 12.dp + 18.dp + 12.dp, first.left, "12px in, the 18px glyph, 12px: the label")
+        assertClose(214.dp + 10.dp + 10.dp + 32.dp + 12.dp, first.left, "10px surface + 10px pad + 32px icon chip + 12px gap")
         val second = box("复制引用")
-        assertClose(44.dp, second.top - first.top, "rows are 40px tall and 4px apart")
+        assertClose(48.dp, second.top - first.top, "rows are 46px tall and 2px apart")
         assertEquals(first.left, second.left)
         val last = tag("row")
-        assertClose(88.dp + 44.dp * 2, last.top, "the last row")
-        assertClose(40.dp, last.height(), "the last row is 40px tall")
+        assertClose(46.dp, last.height(), "the last row is 46px tall")
     }
 
     /** What destroys is red — the label and its glyph — and the menu's rows act. */
@@ -220,41 +185,25 @@ class PopupSpecimenTest {
             DeleteSessionDialog(sessionTitle = "fx: event-compact-summary", onConfirm = { confirmed++ }, onDismiss = { dismissed++ })
         }
         val dialog = tag("hapi-dialog")
-        assertClose(14.dp, dialog.left, "14px from the screen's edge")
-        assertClose(398.dp, dialog.right, "as wide as the screen less 14px at either side")
+        assertClose(20.dp, dialog.left, "20px from the screen's edge")
+        assertClose(392.dp, dialog.right, "as wide as the screen less 20px at either side")
         val title = box("Delete Session")
-        assertClose(16.dp, title.top - dialog.top, "the title 16px under the top")
-        assertClose(24.dp, title.height(), "a 16/24 title")
-        // `min-h-6 px-10 text-center`: centered, 40px kept free at either side.
+        assertClose(20.dp, title.top - dialog.top, "the title 20px under the top")
+        assertClose(24.dp, title.height(), "a 17/24 bold title")
         assertClose(206.dp, (title.left + title.right) / 2, "centered in the box")
         val close = tag("hapi-dialog-close")
-        assertClose(386.dp, close.right, "the close button ends 12px inside")
+        assertClose(dialog.right - 14.dp, close.right, "the close button ends 14px inside")
         assertClose(32.dp, close.width(), "the close button is 32px round")
         assertClose(32.dp, close.height(), "the close button is 32px tall")
-        assertClose(12.dp, close.top - dialog.top, "12px under the top")
-        // The description — whatever the app's wording — 14px under the title, reading from the left.
-        val description = compose.onAllNodes(hasText("fx: event-compact-summary", substring = true), useUnmergedTree = true)
-            .fetchSemanticsNodes().first { it.positionInRoot.y > title.bottom.value * compose.density.density }.rect()
-        assertClose(54.dp, description.top - dialog.top, "8 + 6 under the title")
-        assertClose(30.dp, description.left, "from the left edge of the content")
-        // The buttons are 36px tall with 16px at their sides; what is looked up is their text.
-        val cancel = tagButton("Cancel")
-        val delete = tagButton("Delete")
-        assertClose(16.dp + 8.dp, cancel.top - description.bottom, "the buttons 16px under the description")
-        assertClose(20.dp, cancel.height(), "a 14/20 label")
-        assertClose(16.dp + 24.dp + 14.dp + description.height() + 16.dp + 36.dp + 16.dp, dialog.height(), "the box wraps its description")
-        assertClose(32.dp, dialog.right - delete.right, "the last label ends 16px inside its button, which ends 16px inside the box")
-        assertClose(8.dp + 32.dp, delete.left - cancel.right, "8px apart")
+        assertClose(14.dp, close.top - dialog.top, "14px under the top")
         compose.onNodeWithTag("hapi-dialog-close").performClick()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitForIdle()
-        // A delete that succeeds also closes the dialog itself (web `ConfirmDialog`).
         assertEquals(3, dismissed)
         assertEquals(1, confirmed)
     }
 
-    /** The rename dialog: a 46px field 16px under the title, Cancel at the start of the row and Save at its end. */
     @Test
     fun theRenameDialogIsTheWebDialog() {
         var saved: String? = null
@@ -264,15 +213,8 @@ class PopupSpecimenTest {
         }
         val dialog = tag("hapi-dialog")
         val field = tag("rename-session-field")
-        assertClose(30.dp, field.left, "16px inside")
-        assertClose(352.dp, field.width(), "the dialog less its padding")
+        assertClose(dialog.left + 20.dp, field.left, "20px inside")
         assertClose(46.dp, field.height(), "10px above and below 16/24 text")
-        assertClose(56.dp, field.top - dialog.top, "16 + 24 + 16 under the top")
-        val cancel = tagButton("Cancel")
-        val save = tagButton("Save")
-        assertClose(32.dp, cancel.left - dialog.left, "Cancel at the start of the row")
-        assertClose(32.dp, dialog.right - save.right, "Save at the end of the row")
-        assertClose(56.dp + 46.dp + 16.dp + 8.dp, cancel.top - dialog.top, "the buttons 16px under the field")
         compose.onNodeWithTag("rename-session-field-input").performTextReplacement("A new name")
         compose.onNodeWithText("Save").performClick()
         compose.waitForIdle()

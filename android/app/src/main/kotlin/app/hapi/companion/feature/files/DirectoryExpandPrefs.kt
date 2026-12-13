@@ -2,6 +2,7 @@ package app.hapi.companion.feature.files
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -22,7 +23,10 @@ import kotlinx.serialization.json.jsonPrimitive
  * bursty per-toggle writes (web persists on every expand/collapse) never
  * contend with the settings file (chat-drafts precedent).
  */
-internal val Context.filesDirExpandDataStore: DataStore<Preferences> by preferencesDataStore(name = "files_dir_expand")
+internal val Context.filesDirExpandDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "files_dir_expand",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * Browse-tree expanded-directory set — the Android twin of web sessionStorage

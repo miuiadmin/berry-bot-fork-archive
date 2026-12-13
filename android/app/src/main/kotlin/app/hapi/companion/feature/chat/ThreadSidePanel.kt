@@ -2,11 +2,10 @@ package app.hapi.companion.feature.chat
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,13 +13,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,7 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -45,34 +50,26 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.rememberReducedMotion
+import app.hapi.companion.ui.theme.BerryDesign
 import app.hapi.companion.ui.theme.hapiTokens
 import kotlin.math.roundToInt
 
-/** The strip of scrim a phone leaves beside the sheet, for a finger to close it with (web: `100% - 3rem`). */
+/** Legacy width tokens retained for helper/test compatibility. */
 internal val THREAD_SIDE_PANEL_SCRIM_STRIP = 48.dp
-
-/** A sheet is never wider than this (web: `max-w-[24rem]`). */
 internal val THREAD_SIDE_PANEL_MAX_WIDTH = 384.dp
-
-/** How the sheet comes in from the right: 200ms, `cubic-bezier(0.2, 0, 0, 1)` (web `thread-side-panel-in`). */
 internal val PendingPanelEnterEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
-/** How wide the sheet is in a space [availableWidth] wide: all but the scrim strip, at most the cap. */
 internal fun threadSidePanelWidth(availableWidth: Dp): Dp =
     (availableWidth - THREAD_SIDE_PANEL_SCRIM_STRIP).coerceAtLeast(0.dp).coerceAtMost(THREAD_SIDE_PANEL_MAX_WIDTH)
 
 /**
- * The shell of a panel that opens over the conversation, from its right edge
- * (web `ThreadSidePanel`): a sheet over a scrim that closes it when pressed.
+ * **Berry Design** bottom slide-up sheet for pending / queued / scheduled
+ * conversation messages and session tasks.
  *
- * The sheet is the whole width short of [THREAD_SIDE_PANEL_SCRIM_STRIP], at
- * most [THREAD_SIDE_PANEL_MAX_WIDTH]: the strip left is the scrim, and a
- * press on it closes the sheet. It slides in from the right in 200ms while
- * the scrim fades in, and goes at once when closed, as the web's does. A
- * hairline runs down its left edge, just outside its own width.
- *
- * [header] is the title row, drawn with 12px around it (web: `p-3`); [body]
- * fills the rest under a hairline.
+ * Slides smoothly upward from the bottom edge over the conversation without
+ * altering the transcript or composer layout bounds (preventing any vertical
+ * scroll jump when toggled). Tapping the transparent scrim above closes it.
  */
 @Composable
 internal fun ThreadSidePanel(
@@ -83,69 +80,127 @@ internal fun ThreadSidePanel(
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.hapiTokens
+    val reducedMotion = rememberReducedMotion()
     val closeLabel = stringResource(R.string.pending_close)
-    Box(modifier.fillMaxSize()) {
-        val scrimAlpha = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { scrimAlpha.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
+    val sheetShape = RoundedCornerShape(topStart = BerryDesign.DialogCorner, topEnd = BerryDesign.DialogCorner)
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val maxSheetHeight = (maxHeight * 0.72f).coerceAtLeast(240.dp)
+        // Transparent click-outside scrim (no heavy dark mask, Berry Design).
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.2f * scrimAlpha.value))
-                .clickable(onClick = onClose, role = Role.Button)
+                .background(Color.Black.copy(alpha = if (tokens.isDark) 0.22f else 0.08f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClose,
+                )
                 .testTag("thread-side-panel-scrim")
                 .semantics { contentDescription = closeLabel },
         )
-        BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight(), propagateMinConstraints = true) {
-            val sheetWidth = threadSidePanelWidth(maxWidth)
-            // In from the right as it opens, by fractions of its own width.
-            val slidIn = remember { Animatable(1f) }
-            LaunchedEffect(Unit) { slidIn.animateTo(0f, tween(200, easing = PendingPanelEnterEasing)) }
-            Box(
-                Modifier
-                    .offset { IntOffset(((sheetWidth + 1.dp).toPx() * slidIn.value).roundToInt(), 0) }
-                    // The hairline's pixel is part of the sheet's width; the content is offset into what remains.
-                    .width(sheetWidth + 1.dp)
-                    .shadow(24.dp, RectangleShape, clip = false)
-                    .background(tokens.bg)
-                    .testTag(sheetTag),
-            ) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(tokens.border))
-                Box(Modifier.offset(x = 1.dp).width(sheetWidth).fillMaxHeight()) {
-                    Column(Modifier.fillMaxSize()) {
-                        // The web's row: `flex items-center gap-2`.
-                        Row(
-                            Modifier.fillMaxWidth().padding(12.dp).testTag("thread-side-panel-header"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            content = header,
-                        )
-                        HorizontalDivider(thickness = 1.dp, color = tokens.border)
-                        Column(Modifier.fillMaxWidth().weight(1f), content = body)
+
+        val slideFraction = remember(reducedMotion) { Animatable(if (reducedMotion) 0f else 1f) }
+        LaunchedEffect(reducedMotion) {
+            if (!reducedMotion) {
+                slideFraction.animateTo(
+                    targetValue = 0f,
+                    animationSpec = BerryDesign.iosOverlaySpring(dampingRatio = 0.84f, stiffness = 400f),
+                )
+            }
+        }
+        val travelPx = with(density) { maxSheetHeight.toPx() }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .offset { IntOffset(0, (travelPx * slideFraction.value).roundToInt()) }
+                .shadow(
+                    elevation = 24.dp,
+                    shape = sheetShape,
+                    clip = false,
+                    ambientColor = BerryDesign.shadowAmbient(tokens),
+                    spotColor = BerryDesign.shadowSpot(tokens),
+                )
+                .clip(sheetShape)
+                .background(BerryDesign.elevatedSurface(tokens), sheetShape)
+                .border(0.5.dp, BerryDesign.whisperRim(tokens), sheetShape)
+                // Consume touches inside the sheet without merging child semantics (TalkBack/tests).
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent().changes.forEach { it.consume() }
+                        }
                     }
                 }
+                .testTag(sheetTag),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                // Berry Design bottom-sheet drag indicator pill.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(BerryDesign.badgeFill(tokens)),
+                    )
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("thread-side-panel-header"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = header,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.5.dp,
+                    color = BerryDesign.insetDivider(tokens),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    content = body,
+                )
             }
         }
     }
 }
 
 /**
- * A side panel's ✕: the web's outlined button as a 36px square with a 16px
- * glyph (web `ThreadSidePanelCloseButton`). The hairline is part of the 36.
+ * A panel's ✕: a 36px circle with a 16px glyph (web `ThreadSidePanelCloseButton`).
  */
 @Composable
 internal fun ThreadSidePanelCloseButton(onClose: () -> Unit, modifier: Modifier = Modifier) {
     val tokens = MaterialTheme.hapiTokens
-    val label = stringResource(R.string.pending_close)
-    val shape = RoundedCornerShape(6.dp)
+    val closeLabel = stringResource(R.string.pending_close)
     Box(
         modifier
             .size(36.dp)
-            .clip(shape)
-            .background(tokens.bg)
-            .border(1.dp, tokens.border, shape)
-            .clickable(role = Role.Button, onClick = onClose)
+            .clip(CircleShape)
+            .background(BerryDesign.iconChipFill(tokens))
+            .clickable(onClick = onClose, role = Role.Button)
             .testTag("thread-side-panel-close")
-            .semantics(mergeDescendants = true) { contentDescription = label; role = Role.Button },
+            .semantics(mergeDescendants = true) { contentDescription = closeLabel; role = Role.Button },
         contentAlignment = Alignment.Center,
     ) {
         Icon(HapiIcons.Close, contentDescription = null, tint = tokens.fg, modifier = Modifier.size(16.dp))

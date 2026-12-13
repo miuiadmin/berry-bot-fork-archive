@@ -112,7 +112,7 @@ class SendEntranceTranscriptTest {
     @Test fun `a restored send shows its status and settles without moving the bubble`() {
         mount(0)
         update { waiting.value = WaitingModel(pending(LOCAL).copy(arrived = false), emptyList()) }
-        compose.onNodeWithText("Sending…", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Sending", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("send-spinner", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("chat-waiting-actions").assertContentDescriptionEquals("Message actions")
         val before = footprint(WAITING)
@@ -121,7 +121,7 @@ class SendEntranceTranscriptTest {
         update { rendered.value = rendered.value.copy(blocks = listOf(block(SERVER, invokedAt = 2)), messagesVersion = 3L) }
         assertEquals(before, footprint("chat-row-$SERVER"))
         compose.onNodeWithTag(WAITING).assertDoesNotExist()
-        compose.onNodeWithText("Sending…", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Sending", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun `the footer distinguishes queued and uncertain delivery from an in-flight send`() {

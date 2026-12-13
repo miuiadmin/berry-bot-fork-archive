@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -95,13 +96,18 @@ fun HapiTextField(
     size: HapiTextFieldSize = HapiTextFieldSize.Field,
     focusRing: Boolean = false,
     ringKeepsBorder: Boolean = false,
-    cornerRadius: Dp = 8.dp,
+    cornerRadius: Dp = app.hapi.companion.ui.theme.BerrySurfaceSpec.ControlCorner,
     keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
 ) {
     val tokens = MaterialTheme.hapiTokens
     var focused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (autoFocus) focusRequester.requestFocus() }
+    LaunchedEffect(Unit) {
+        if (autoFocus) {
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     val shape = RoundedCornerShape(cornerRadius)
     // The color of a focused field's 2px ring; its hairline stays or gives way to the ring, as the page has it.
     val ring = if (ringKeepsBorder) tokens.link else tokens.button
