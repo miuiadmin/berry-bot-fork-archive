@@ -297,6 +297,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HAPI_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEYSTORE_PASSWORD }}
+      HAPI_UPLOAD_KEY_ALIAS: ${{ secrets.HAPI_UPLOAD_KEY_ALIAS }}
     steps:
       - uses: actions/checkout@v4
 
