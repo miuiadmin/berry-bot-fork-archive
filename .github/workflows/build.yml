@@ -360,7 +360,8 @@ jobs:
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
           test -n "$apksigner"
           "$apksigner" verify --print-certs "$apk" | tee certs.txt
-          grep -q 'CN=hapi upload' certs.txt || { echo '::error::APK not signed with the fork upload key'; exit 1; }
+          grep -qi 'dc202da560c233bfe0338d877877feedd9a67dcca4152b33721c201978f57905' certs.txt \
+            || { echo '::error::APK not signed with the Berry-HAPI upload key'; exit 1; }
 
       - name: stage APK
         working-directory: android-web
