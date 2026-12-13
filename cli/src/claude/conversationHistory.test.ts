@@ -100,14 +100,15 @@ describe('supportsNativeRewind', () => {
 })
 
 describe('claudeConversationHistoryCapabilities', () => {
-    it('gates fork-at-message and rewind on the native version, keeping fork-current always', () => {
+    it('gates fork-at-message and rewind on the native version, keeping fork-current and deleteMessage always', () => {
         expect(claudeConversationHistoryCapabilities('2.1.300 (Claude Code)')).toEqual({
             forkCurrent: true,
             forkAtMessage: true,
-            rewindToMessage: true
+            rewindToMessage: true,
+            deleteMessage: true
         })
-        expect(claudeConversationHistoryCapabilities('2.0.0 (Claude Code)')).toEqual({ forkCurrent: true })
-        expect(claudeConversationHistoryCapabilities(null)).toEqual({ forkCurrent: true })
+        expect(claudeConversationHistoryCapabilities('2.0.0 (Claude Code)')).toEqual({ forkCurrent: true, deleteMessage: true })
+        expect(claudeConversationHistoryCapabilities(null)).toEqual({ forkCurrent: true, deleteMessage: true })
     })
 })
 

@@ -39,7 +39,8 @@ const ConversationHistoryCapabilitiesSchema = z.object({
     forkAtMessage: z.boolean().optional(),
     rewindToMessage: z.boolean().optional(),
     /** Runner answers fork-preview boundary questions for this session. */
-    forkPreview: z.boolean().optional()
+    forkPreview: z.boolean().optional(),
+    deleteMessage: z.boolean().optional()
 })
 
 // Written to an archived OpenCode source before the runner is asked to spawn.
@@ -1220,3 +1221,75 @@ export const ForceStopResponseSchema = z.object({
 
 export type ForceStopResponse = z.infer<typeof ForceStopResponseSchema>
 export type ForceStopOutcome = ForceStopResponse['outcome']
+
+export const DeleteMessageRequestSchema = z.object({
+    mode: z.enum(['message', 'turn']).optional().default('message'),
+    expectedEpoch: z.number().int().nonnegative().optional(),
+    dryRun: z.boolean().optional()
+})
+export type DeleteMessageRequest = z.infer<typeof DeleteMessageRequestSchema>
+
+export const DeleteMessageResponseSchema = z.object({
+    ok: z.literal(true),
+    deletedMessageIds: z.array(z.string()),
+    deletedCount: z.number().int().nonnegative(),
+    epoch: z.number().int().nonnegative(),
+    nativeStrategy: z.enum(['in-process', 'restarted', 'on-disk']),
+    expandedReason: z.enum(['tool_pair', 'role_alternation', 'turn_root']).optional()
+})
+export type DeleteMessageResponse = z.infer<typeof DeleteMessageResponseSchema>
+
+export const NativeDeleteTargetSchema = z.object({
+    role: z.enum(['user', 'assistant', 'tool']),
+    messageId: z.string(),
+    localId: z.string().nullable().optional(),
+    nativeUuid: z.string().optional(),
+    anthropicMessageId: z.string().optional(),
+    nativeSeq: z.number().int().nonnegative().optional(),
+    turnIndex: z.number().int().nonnegative(),
+    stepIndex: z.number().int().nonnegative().optional(),
+    textDigest: z.string().optional(),
+    text: z.string().optional(),
+    toolCallIds: z.array(z.string()).optional()
+})
+export type NativeDeleteTarget = z.infer<typeof NativeDeleteTargetSchema>
+
+export const DeleteMessagesRpcRequestSchema = z.object({
+    mode: z.enum(['message', 'turn']),
+    targets: z.array(NativeDeleteTargetSchema).min(1),
+    totalUserTurns: z.number().int().nonnegative().optional()
+})
+export type DeleteMessagesRpcRequest = z.infer<typeof DeleteMessagesRpcRequestSchema>
+
+export const DeleteNativeMessagesRpcRequestSchema = DeleteMessagesRpcRequestSchema.extend({
+    flavor: z.enum(['dsh', 'claude']),
+    nativeSessionId: z.string().min(1),
+    directory: z.string().min(1)
+})
+export type DeleteNativeMessagesRpcRequest = z.infer<typeof DeleteNativeMessagesRpcRequestSchema>
+
+export const DeleteMessagesRpcErrorCodeSchema = z.enum([
+    'unsupported',
+    'not_found',
+    'pre_compaction',
+    'system_node_protected',
+    'role_alternation_invalid',
+    'ambiguous_match',
+    'busy',
+    'unavailable',
+    'failed'
+])
+export type DeleteMessagesRpcErrorCode = z.infer<typeof DeleteMessagesRpcErrorCodeSchema>
+
+export const DeleteMessagesRpcResponseSchema = z.discriminatedUnion('ok', [
+    z.object({
+        ok: z.literal(true),
+        nativeStrategy: z.enum(['in-process', 'restarted', 'on-disk'])
+    }),
+    z.object({
+        ok: z.literal(false),
+        error: z.string(),
+        code: DeleteMessagesRpcErrorCodeSchema.optional()
+    })
+])
+export type DeleteMessagesRpcResponse = z.infer<typeof DeleteMessagesRpcResponseSchema>

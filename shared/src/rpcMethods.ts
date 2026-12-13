@@ -91,6 +91,8 @@ export const RPC_METHODS = {
     ForkArchivedCodex: 'fork-archived-codex',
     DshHistoricalFork: 'dsh-historical-fork-v1',
     RewindConversation: 'rewind-conversation',
+    DeleteMessages: 'delete-messages',
+    DeleteNativeMessages: 'delete-native-messages',
     UsageQueryGetSettings: 'usage-query-get-settings',
     UsageQuerySaveSettings: 'usage-query-save-settings',
     UsageQueryTest: 'usage-query-test',

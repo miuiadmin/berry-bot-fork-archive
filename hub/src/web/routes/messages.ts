@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, DeleteMessageRequestSchema, isObject, MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hapi/protocol'
 import type { MessagesQuery } from '@hapi/protocol/apiTypes'
 import type { MessagePageRowHashes } from '../../sync/messageService'
 import { isTranscriptHeldError, type SyncEngine } from '../../sync/syncEngine'
@@ -490,6 +490,57 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const automatic = c.req.query('automatic') === '1'
 
         const result = await engine.cancelQueuedMessage(sessionId, messageId, automatic ? { automatic: true } : {})
+        return c.json(result)
+    })
+
+    app.post('/sessions/:id/messages/:messageId/delete', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const rawBody = await c.req.text()
+        let body: unknown = {}
+        if (rawBody.trim()) {
+            try {
+                body = JSON.parse(rawBody)
+            } catch {
+                return c.json({ error: 'Invalid JSON body' }, 400)
+            }
+        }
+        const parsed = DeleteMessageRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const result = await engine.deleteMessages(
+            sessionResult.sessionId,
+            c.req.param('messageId'),
+            c.get('namespace'),
+            parsed.data
+        )
+        if (!result.ok) {
+            const status = result.code === 'not_found'
+                ? 404
+                : (result.code === 'invalid_request' || result.code === 'unsupported_flavor' || result.code === 'unsupported')
+                    ? 400
+                    : result.code === 'failed'
+                        ? 500
+                        : 409
+            return c.json(
+                {
+                    error: result.error,
+                    code: result.code,
+                    ...(result.currentEpoch !== undefined ? { currentEpoch: result.currentEpoch } : {})
+                },
+                status
+            )
+        }
         return c.json(result)
     })
 

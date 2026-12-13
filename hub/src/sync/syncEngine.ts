@@ -18,7 +18,8 @@ import type { DshHistoricalForkResponse } from '@hapi/protocol/apiTypes'
 import { projectDshForkProof } from './dshForkProof'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
-import type { ForceStopOutcome, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import type { DeleteMessageRequest, DeleteMessageResponse, DeleteMessagesRpcErrorCode, ForceStopOutcome, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import { computeMessageDeletionClosure } from './messageDeleteClosure'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
@@ -7881,6 +7882,167 @@ export class SyncEngine {
         this.historyActionsInFlight.add(sessionId)
         try {
             return await this.rewindConversationUnlocked(sessionId, namespace, messageLocalId, boundary)
+        } finally {
+            this.historyActionsInFlight.delete(sessionId)
+        }
+    }
+
+    async deleteMessages(
+        sessionId: string,
+        messageId: string,
+        namespace: string,
+        options: Partial<DeleteMessageRequest> = {}
+    ): Promise<
+        | DeleteMessageResponse
+        | {
+            ok: false
+            error: string
+            code:
+                | 'not_found'
+                | 'queued_message'
+                | 'invalid_request'
+                | 'unsupported_flavor'
+                | 'epoch_mismatch'
+                | 'busy'
+                | DeleteMessagesRpcErrorCode
+            currentEpoch?: number
+        }
+    > {
+        if (this.historyActionsInFlight.has(sessionId)) {
+            return { ok: false, code: 'busy', error: 'Conversation history action already in progress' }
+        }
+        this.historyActionsInFlight.add(sessionId)
+        try {
+            const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
+            if (!session) {
+                return { ok: false, code: 'not_found', error: 'Session not found' }
+            }
+
+            const flavor = this.resolveFlavor(session)
+            if (flavor !== 'dsh' && flavor !== 'claude') {
+                return {
+                    ok: false,
+                    code: 'unsupported_flavor',
+                    error: `Message deletion is not supported for flavor "${flavor}"`
+                }
+            }
+
+            const currentEpoch = this.store.messages.getMessageEpoch(sessionId)
+            if (options.expectedEpoch !== undefined && options.expectedEpoch !== currentEpoch) {
+                return {
+                    ok: false,
+                    code: 'epoch_mismatch',
+                    error: `Message epoch mismatch (expected ${options.expectedEpoch}, current ${currentEpoch})`,
+                    currentEpoch
+                }
+            }
+
+            if (session.active) {
+                try {
+                    this.assertConversationHistoryIdle(session)
+                } catch (error) {
+                    return {
+                        ok: false,
+                        code: 'busy',
+                        error: error instanceof Error ? error.message : String(error)
+                    }
+                }
+            } else {
+                if (session.metadata?.conversationHistoryDiverged === true) {
+                    return { ok: false, code: 'busy', error: 'Conversation history is diverged; refuse message deletion' }
+                }
+                if (session.metadata?.claudeRewind) {
+                    return { ok: false, code: 'busy', error: 'A Claude rewind is pending; send a message to settle it first' }
+                }
+            }
+
+            const mode = options.mode ?? 'message'
+            const allMessages = this.store.messages.getAllMessages(sessionId)
+            const closure = computeMessageDeletionClosure(allMessages, messageId, mode, session.metadata)
+            if (!closure.ok) {
+                return closure
+            }
+
+            const plannedStrategy: DeleteMessageResponse['nativeStrategy'] = session.active ? 'restarted' : 'on-disk'
+            if (options.dryRun === true) {
+                return {
+                    ok: true,
+                    deletedMessageIds: closure.deletedMessageIds,
+                    deletedCount: closure.deletedMessageIds.length,
+                    epoch: currentEpoch,
+                    nativeStrategy: plannedStrategy,
+                    ...(closure.expandedReason ? { expandedReason: closure.expandedReason } : {})
+                }
+            }
+
+            // Perform native deletion FIRST; only mutate Hub SQLite after native succeeds.
+            let nativeResult: Awaited<ReturnType<RpcGateway['deleteMessages']>>
+            try {
+                if (session.active) {
+                    nativeResult = await this.rpcGateway.deleteMessages(sessionId, {
+                        mode,
+                        targets: closure.nativeTargets,
+                        totalUserTurns: closure.totalUserTurns
+                    })
+                } else {
+                    const machineId = session.metadata?.machineId
+                    const directory = session.metadata?.path
+                    const nativeSessionId = flavor === 'dsh'
+                        ? session.metadata?.dshSessionId
+                        : session.metadata?.claudeSessionId
+                    if (!machineId || !directory || !nativeSessionId) {
+                        return {
+                            ok: false,
+                            code: 'unavailable',
+                            error: 'Session is missing native identity or machine binding for offline deletion'
+                        }
+                    }
+                    nativeResult = await this.rpcGateway.deleteNativeMessages(
+                        machineId,
+                        {
+                            flavor,
+                            nativeSessionId,
+                            directory,
+                            mode,
+                            targets: closure.nativeTargets,
+                            totalUserTurns: closure.totalUserTurns
+                        },
+                        namespace
+                    )
+                }
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                const code = error instanceof RpcTargetMissingError ? 'unavailable' : 'failed'
+                return { ok: false, code, error: message }
+            }
+
+            if (!nativeResult.ok) {
+                return {
+                    ok: false,
+                    code: nativeResult.code ?? 'failed',
+                    error: nativeResult.error
+                }
+            }
+
+            const { epoch } = this.store.messages.deleteMessagesByIds(sessionId, closure.deletedMessageIds)
+            this.scrubHistoryLocators(sessionId, namespace)
+            this.sessionCache.rebuildTodosFromTranscript(sessionId)
+            // Bare messages-invalidated (omit `reason`) so existing Web & Android clients cleanly clear & refetch.
+            this.eventPublisher.emit({
+                type: 'messages-invalidated',
+                sessionId,
+                namespace
+            })
+            this.sessionCache.refreshSession(sessionId)
+
+            return {
+                ok: true,
+                deletedMessageIds: closure.deletedMessageIds,
+                deletedCount: closure.deletedMessageIds.length,
+                epoch,
+                nativeStrategy: nativeResult.nativeStrategy,
+                ...(closure.expandedReason ? { expandedReason: closure.expandedReason } : {})
+            }
         } finally {
             this.historyActionsInFlight.delete(sessionId)
         }

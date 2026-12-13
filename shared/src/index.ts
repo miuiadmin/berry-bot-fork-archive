@@ -49,13 +49,27 @@ export {
     AttachedJobSchema,
     AttachedJobUpsertSchema,
     AttachedJobPatchSchema,
-    AttachedJobStatusSchema
+    AttachedJobStatusSchema,
+    DeleteMessageRequestSchema,
+    DeleteMessageResponseSchema,
+    NativeDeleteTargetSchema,
+    DeleteMessagesRpcRequestSchema,
+    DeleteNativeMessagesRpcRequestSchema,
+    DeleteMessagesRpcErrorCodeSchema,
+    DeleteMessagesRpcResponseSchema
 } from './schemas'
 export type {
     AttachedJob,
     AttachedJobUpsert,
     AttachedJobPatch,
-    AttachedJobStatus
+    AttachedJobStatus,
+    DeleteMessageRequest,
+    DeleteMessageResponse,
+    NativeDeleteTarget,
+    DeleteMessagesRpcRequest,
+    DeleteNativeMessagesRpcRequest,
+    DeleteMessagesRpcErrorCode,
+    DeleteMessagesRpcResponse
 } from './schemas'
 export type * from './types'
 

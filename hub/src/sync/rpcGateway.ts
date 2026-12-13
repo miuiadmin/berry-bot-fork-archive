@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
-import { PrepareBotHomeResponseSchema, type BlobPushRequestPayload, type PrepareBotHomeRequest, type PrepareBotHomeResponse } from '@hapi/protocol'
+import {
+    DeleteMessagesRpcResponseSchema,
+    PrepareBotHomeResponseSchema,
+    type BlobPushRequestPayload,
+    type DeleteMessagesRpcRequest,
+    type DeleteMessagesRpcResponse,
+    type DeleteNativeMessagesRpcRequest,
+    type PrepareBotHomeRequest,
+    type PrepareBotHomeResponse
+} from '@hapi/protocol'
 import {
     CONTROL_RPC_TIMEOUT_MS,
     DEFAULT_RPC_TIMEOUT_MS,
@@ -1195,6 +1204,44 @@ export class RpcGateway {
             params,
             120_000
         ) as import('@hapi/protocol/apiTypes').RewindConversationRpcResult
+    }
+
+    async deleteMessages(
+        sessionId: string,
+        params: DeleteMessagesRpcRequest
+    ): Promise<DeleteMessagesRpcResponse> {
+        const result = await this.sessionRpc(
+            sessionId,
+            RPC_METHODS.DeleteMessages,
+            params,
+            120_000
+        )
+        const parsed = DeleteMessagesRpcResponseSchema.safeParse(result)
+        if (parsed.success) return parsed.data
+        const fallbackError = result && typeof result === 'object' && typeof (result as { error?: unknown }).error === 'string'
+            ? (result as { error: string }).error
+            : 'Invalid delete-messages RPC response'
+        return { ok: false, error: fallbackError, code: 'failed' }
+    }
+
+    async deleteNativeMessages(
+        machineId: string,
+        params: DeleteNativeMessagesRpcRequest,
+        namespace?: string
+    ): Promise<DeleteMessagesRpcResponse> {
+        const result = await this.machineRpc(
+            machineId,
+            RPC_METHODS.DeleteNativeMessages,
+            params,
+            120_000,
+            namespace
+        )
+        const parsed = DeleteMessagesRpcResponseSchema.safeParse(result)
+        if (parsed.success) return parsed.data
+        const fallbackError = result && typeof result === 'object' && typeof (result as { error?: unknown }).error === 'string'
+            ? (result as { error: string }).error
+            : 'Invalid delete-native-messages RPC response'
+        return { ok: false, error: fallbackError, code: 'failed' }
     }
 
     async listOpencodeReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListOpencodeReasoningEffortOptionsResponse> {

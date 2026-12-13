@@ -4,6 +4,7 @@ export type ConversationHistoryCapabilityStates = {
     forkCurrent: CapabilityState
     forkAtMessage: CapabilityState
     rewindToMessage: CapabilityState
+    deleteMessage?: CapabilityState
 }
 
 export type ConversationHistoryCapabilities = {
@@ -12,6 +13,7 @@ export type ConversationHistoryCapabilities = {
     forkAtMessage?: boolean
     rewindToMessage?: boolean
     forkPreview?: boolean
+    deleteMessage?: boolean
 }
 
 /** Only `supported` becomes true in session metadata; never optimistic. */
@@ -22,6 +24,7 @@ export function toConversationHistoryCapabilities(
     if (states.forkCurrent === 'supported') capabilities.forkCurrent = true
     if (states.forkAtMessage === 'supported') capabilities.forkAtMessage = true
     if (states.rewindToMessage === 'supported') capabilities.rewindToMessage = true
+    if (states.deleteMessage === 'supported') capabilities.deleteMessage = true
     return Object.keys(capabilities).length > 0 ? capabilities : undefined
 }
 

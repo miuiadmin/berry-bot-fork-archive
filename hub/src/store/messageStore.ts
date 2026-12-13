@@ -52,6 +52,7 @@ import {
     getMessageSeqById,
     getMessageById,
     truncateMessagesFromLocalId,
+    deleteMessagesByIds,
     type AddMessageSweepResult,
     truncateOpenCodeRewind,
     type CancelQueuedMessageResult,
@@ -345,5 +346,12 @@ export class MessageStore {
         upToSeq?: number
     ): { deleted: number; inserted: number; epoch: number } {
         return truncateMessagesFromLocalId(this.db, sessionId, localId, replacement, upToSeq)
+    }
+
+    deleteMessagesByIds(
+        sessionId: string,
+        messageIds: readonly string[]
+    ): { deleted: number; epoch: number } {
+        return deleteMessagesByIds(this.db, sessionId, messageIds)
     }
 }

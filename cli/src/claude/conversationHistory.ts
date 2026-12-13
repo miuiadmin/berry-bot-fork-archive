@@ -172,7 +172,8 @@ export function claudeConversationHistoryCapabilities(versionOutput: string | nu
     return toConversationHistoryCapabilities({
         ...CLAUDE_CONVERSATION_HISTORY,
         forkAtMessage: native,
-        rewindToMessage: native
+        rewindToMessage: native,
+        deleteMessage: 'supported'
     })
 }
 

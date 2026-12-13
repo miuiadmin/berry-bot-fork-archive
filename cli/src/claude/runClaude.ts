@@ -29,7 +29,8 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle';
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
-import { PermissionModeSchema } from '@hapi/protocol/schemas';
+import { DeleteMessagesRpcRequestSchema, PermissionModeSchema } from '@hapi/protocol/schemas';
+import { deleteClaudeMessagesOnDisk } from './deleteMessages';
 import { formatAttachmentsForClaude, formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { normalizeClaudeSessionModel } from './model';
 import { normalizeClaudeSessionEffort } from './effort';
@@ -860,6 +861,42 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         logger.debug(`[claude] rewind ${messageLocalId}: boundary ${keepBoundary}, ${droppedPrompts.length} dropped turn(s); restarting Claude`)
         await claudeSession.requestRemoteRestart()
         return { success: true, truncateFromLocalId: messageLocalId }
+    })
+
+    session.rpcHandlerManager.registerHandler(RPC_METHODS.DeleteMessages, async (payload: unknown) => {
+        if (!await settleUnknownRewind()) {
+            return { ok: false as const, code: 'busy' as const, error: 'Could not verify pending rewind state with hub; please retry' }
+        }
+        if (deferredMessages.length > 0) void flushUserMessages();
+        if (pendingRewind || rearmPendingIntent) {
+            return { ok: false as const, code: 'busy' as const, error: 'A rewind is already pending; send a message to settle it first' }
+        }
+        const parsed = DeleteMessagesRpcRequestSchema.safeParse(payload)
+        if (!parsed.success) {
+            return { ok: false as const, code: 'failed' as const, error: 'Invalid delete-messages request' }
+        }
+        const resolved = resolveHistoryTranscript('No active native session; send a message to start a conversation first')
+        if (resolved.error || !resolved.target) {
+            return { ok: false as const, code: 'unavailable' as const, error: resolved.error ?? 'Claude session id is not ready' }
+        }
+        const { claudeSession, target } = resolved
+        if (target.isUnmaterializedFork) {
+            return { ok: false as const, code: 'unavailable' as const, error: 'Send a message in this fork first before deleting messages' }
+        }
+        if (!claudeSession?.requestRemoteRestart) {
+            return { ok: false as const, code: 'unavailable' as const, error: 'Claude session is not ready for a delete restart' }
+        }
+        const result = await deleteClaudeMessagesOnDisk({
+            workingDirectory,
+            sessionId: target.sessionId,
+            request: parsed.data,
+            strategy: 'restarted'
+        })
+        if (!result.ok) {
+            return result
+        }
+        await claudeSession.requestRemoteRestart()
+        return result
     })
 
     // Set initial agent state

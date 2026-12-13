@@ -2081,6 +2081,63 @@ export function truncateMessagesFromLocalId(
     })()
 }
 
+/**
+ * Atomically delete specific invoked message rows belonging to `sessionId`.
+ * Refuses missing rows, cross-session rows, and uninvoked queued rows
+ * (`invoked_at IS NULL`). Cleans FTS index, retires `sessions.read_revision`
+ * when no unread rows remain, and bumps the message epoch (also invalidating
+ * the liveTail cache).
+ */
+export function deleteMessagesByIds(
+    db: Database,
+    sessionId: string,
+    messageIds: readonly string[]
+): { deleted: number; epoch: number } {
+    const uniqueIds = [...new Set(messageIds)]
+    if (uniqueIds.length === 0) {
+        throw new Error('deleteMessagesByIds requires at least one message id')
+    }
+    return runInTransaction(db, () => {
+        const placeholders = uniqueIds.map(() => '?').join(', ')
+        const foundRows = db.prepare(`
+            SELECT id, invoked_at
+            FROM messages
+            WHERE session_id = ? AND id IN (${placeholders})
+        `).all(sessionId, ...uniqueIds) as Array<{ id: string; invoked_at: number | null }>
+
+        if (foundRows.length !== uniqueIds.length) {
+            const foundSet = new Set(foundRows.map((row) => row.id))
+            const missing = uniqueIds.find((id) => !foundSet.has(id))
+            throw new Error(`Message not found in session: ${missing}`)
+        }
+        const uninvoked = foundRows.find((row) => row.invoked_at === null)
+        if (uninvoked) {
+            throw new Error(`Cannot delete uninvoked queued message: ${uninvoked.id}`)
+        }
+
+        const deletedResult = db.prepare(`
+            DELETE FROM messages
+            WHERE session_id = ? AND id IN (${placeholders})
+        `).run(sessionId, ...uniqueIds)
+
+        dropCachedToolCallRowsForSession(db, sessionId)
+        invalidateMessageContentSearchInjectedTurnCache(db, [sessionId])
+        for (const id of uniqueIds) {
+            removeMessageContentSearchIndex(db, id)
+        }
+
+        // If deletion removed all unread output, retire that activity without
+        // reusing its revision numbers. Explicit manual-unread survives.
+        prepareCached(db, `UPDATE sessions SET read_revision = content_revision, read_state_version = read_state_version + 1
+            WHERE id = ? AND read_revision < content_revision AND NOT EXISTS (
+                SELECT 1 FROM messages WHERE session_id = sessions.id AND content_revision > sessions.read_revision
+            )`).run(sessionId)
+
+        const epoch = bumpMessageEpoch(db, sessionId)
+        return { deleted: Number(deletedResult.changes), epoch }
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Fork: sweeping live-snapshot supersession on add (upstream PR #2468 line).
 // deleteLiveReasoningSnapshots above is the upstream live-tail-index version;

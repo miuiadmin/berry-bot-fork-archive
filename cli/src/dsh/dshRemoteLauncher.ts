@@ -1,7 +1,8 @@
 import React from 'react'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { RPC_METHODS } from '@hapi/protocol'
+import { DeleteMessagesRpcRequestSchema, RPC_METHODS } from '@hapi/protocol'
+import { runDshNativeDelete } from './utils/dshNativeDeleteHelper'
 import { logger } from '@/ui/logger'
 import { configuration } from '@/configuration'
 import { convertAgentMessage } from '@/agent/messageConverter'
@@ -113,6 +114,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * own rebuild inside the main loop, so nothing races it today; the flag
      * only tells `kill()` whether a rebuild is on the wire. */
     private respawnInProgress = false
+    /** Serializes active-session message deletion with turns and respawns. */
+    private deleteInFlight = false
     /** HAPI MCP bridge HTTP server; mounted into every (re)established session. */
     private happyServer: { stop: () => void } | null = null
     private questionBridge: DshQuestionBridge | null = null
@@ -293,6 +296,81 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // answered.
                 effortOptions: thoughtLevel ? effortChoices(thoughtLevel) : [],
                 currentEffortId: thoughtLevel?.currentValue ?? null
+            }
+        })
+
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.DeleteMessages, async (raw: unknown) => {
+            const parsed = DeleteMessagesRpcRequestSchema.safeParse(raw)
+            if (!parsed.success) {
+                return { ok: false as const, code: 'failed' as const, error: 'Invalid delete-messages request' }
+            }
+            if (this.shouldExit) {
+                return { ok: false as const, code: 'unavailable' as const, error: 'DSH session is closing' }
+            }
+            if (this.session.thinking || this.respawnInProgress || this.abortCompletion || this.deleteInFlight) {
+                return { ok: false as const, code: 'busy' as const, error: 'DSH session is busy' }
+            }
+            const nativeSessionId = this.acpSessionId ?? this.session.sessionId
+            if (!nativeSessionId) {
+                return { ok: false as const, code: 'unavailable' as const, error: 'DSH native session id is not ready' }
+            }
+            this.deleteInFlight = true
+            try {
+                const liveBackend = this.backend
+                const liveSessionId = this.acpSessionId
+                if (!liveBackend || !liveSessionId) {
+                    return await runDshNativeDelete(
+                        { ...parsed.data, nativeSessionId, directory: this.session.path },
+                        { strategy: 'on-disk' }
+                    )
+                }
+
+                // Safely close and fully exit the live DSH child to release its
+                // writer flock before the Node worker appends the surfaceOp replace.
+                this.retiringBackend = liveBackend
+                this.retiringPermissionHandler = this.permissionHandler
+                this.acpSessionEnded = true
+                this.backend = null
+                this.acpSessionId = null
+                this.permissionHandler = null
+                this.armModelsReadiness()
+
+                try {
+                    await liveBackend.closeSessionForHandoff(liveSessionId)
+                } catch (error) {
+                    logger.warn('[dsh-acp] session/close before delete-messages did not confirm', error)
+                } finally {
+                    try {
+                        await this.retiringPermissionHandler?.cancelAll('DSH session reloading for message deletion')
+                    } catch {
+                        // best effort
+                    }
+                    try {
+                        await liveBackend.disconnect({ waitForTransport: true, requireAgentExit: true })
+                    } catch (error) {
+                        logger.debug('[dsh-acp] disconnect before delete-messages failed', error)
+                    } finally {
+                        this.retiringBackend = null
+                        this.retiringPermissionHandler = null
+                    }
+                }
+
+                let deleteResult: Awaited<ReturnType<typeof runDshNativeDelete>>
+                try {
+                    deleteResult = await runDshNativeDelete(
+                        { ...parsed.data, nativeSessionId: liveSessionId, directory: this.session.path },
+                        { strategy: 'restarted' }
+                    )
+                } finally {
+                    if (!this.shouldExit) {
+                        await this.respawnBackend({ quiet: true }).catch((respawnError) => {
+                            logger.warn('[dsh-acp] respawn after delete-messages failed', respawnError)
+                        })
+                    }
+                }
+                return deleteResult
+            } finally {
+                this.deleteInFlight = false
             }
         })
 
@@ -1368,14 +1446,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
      * Throws when re-establishment fails; `this.backend` is then null so the
      * next message starts a fresh attempt instead of reusing the corpse.
      */
-    private async respawnBackend(opts: { statusMessage?: string; prepared?: DshPreparedBackend } = {}): Promise<void> {
+    private async respawnBackend(opts: { statusMessage?: string; prepared?: DshPreparedBackend; quiet?: boolean } = {}): Promise<void> {
         if (this.respawnInProgress) {
             throw new Error('DSH reconnect already in progress')
         }
         this.respawnInProgress = true
         try {
             const statusMessage = opts.statusMessage ?? 'DSH connection lost; reconnecting…'
-            if (!opts.prepared) {
+            if (!opts.prepared && !opts.quiet) {
                 this.session.sendSessionEvent({ type: 'message', message: statusMessage })
                 this.messageBuffer.addMessage(statusMessage, 'status')
             }

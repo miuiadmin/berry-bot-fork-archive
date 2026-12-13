@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { logger } from '@/ui/logger'
 import { DshHistoricalForkRequestSchema, ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
-import type { ClientToServerEvents, ServerToClientEvents, Update, UpdateMachineBody } from '@hapi/protocol'
+import { DeleteNativeMessagesRpcRequestSchema, type ClientToServerEvents, type DeleteMessagesRpcResponse, type ServerToClientEvents, type Update, type UpdateMachineBody } from '@hapi/protocol'
 import {
     ArchiveCodexSessionRpcRequestSchema,
     ListCodexSessionsRpcRequestSchema,
@@ -774,6 +774,26 @@ export class ApiMachineClient {
             }
             const { runDshHistoricalFork } = await import('@/dsh/utils/dshNativeForkHelper')
             return runDshHistoricalFork(parsed.data)
+        })
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.DeleteNativeMessages, async (raw: unknown): Promise<DeleteMessagesRpcResponse> => {
+            const parsed = DeleteNativeMessagesRpcRequestSchema.safeParse(raw)
+            if (!parsed.success) {
+                return { ok: false, code: 'failed', error: 'Invalid delete-native-messages request' }
+            }
+            if (!(await this.pathPolicy.allowsSpawn(parsed.data.directory))) {
+                return { ok: false, code: 'unavailable', error: 'Directory is outside this machine\'s workspace roots' }
+            }
+            if (parsed.data.flavor === 'dsh') {
+                const { runDshNativeDelete } = await import('@/dsh/utils/dshNativeDeleteHelper')
+                return runDshNativeDelete(parsed.data, { strategy: 'on-disk' })
+            }
+            const { deleteClaudeMessagesOnDisk } = await import('@/claude/deleteMessages')
+            return deleteClaudeMessagesOnDisk({
+                workingDirectory: parsed.data.directory,
+                sessionId: parsed.data.nativeSessionId,
+                request: parsed.data,
+                strategy: 'on-disk'
+            })
         })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.ForkArchivedCodex, async (raw: unknown) => {
             const request = ForkArchivedCodexRequestSchema.parse(raw)

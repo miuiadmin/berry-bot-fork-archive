@@ -614,7 +614,14 @@ describe('runDsh', () => {
         expect(mutators.length).toBeGreaterThan(0)
         const next = mutators[0]({ capabilities: { terminal: true }, flavor: 'dsh' })
         expect(next).toEqual({
-            capabilities: { terminal: true, modelCatalogLaunch: true, modelRelay: true, modelCatalogRoutes: true, dshDurableDelivery: true },
+            capabilities: {
+                terminal: true,
+                modelCatalogLaunch: true,
+                modelRelay: true,
+                modelCatalogRoutes: true,
+                dshDurableDelivery: true,
+                conversationHistory: { deleteMessage: true }
+            },
             flavor: 'dsh',
         })
     })
@@ -624,15 +631,21 @@ describe('runDsh', () => {
         harness.bootstrapOptions.length = 0
         await launchFresh()
         expect(harness.bootstrapOptions).toHaveLength(1)
-        expect(harness.bootstrapOptions[0]!.metadataOverrides).toEqual({ capabilities: { modelCatalogLaunch: true, modelRelay: true, modelCatalogRoutes: true } })
+        expect(harness.bootstrapOptions[0]!.metadataOverrides).toEqual({
+            capabilities: { modelCatalogLaunch: true, modelRelay: true, modelCatalogRoutes: true, conversationHistory: { deleteMessage: true } }
+        })
         // Reopened by the runner: the same.
         harness.bootstrapOptions.length = 0
         await runDsh({ existingSessionId: 'hapi-session-dsh', resumeSessionId: 'dsh-session-1', startedBy: 'runner', startingMode: 'remote', workingDirectory: '/tmp/project' })
-        expect(harness.bootstrapOptions[0]!.metadataOverrides).toEqual({ capabilities: { modelCatalogLaunch: true, modelRelay: true, modelCatalogRoutes: true } })
+        expect(harness.bootstrapOptions[0]!.metadataOverrides).toEqual({
+            capabilities: { modelCatalogLaunch: true, modelRelay: true, modelCatalogRoutes: true, conversationHistory: { deleteMessage: true } }
+        })
         // Started from a terminal (`hapi resume`): it cannot, from the first report.
         harness.bootstrapOptions.length = 0
         await runDsh({ existingSessionId: 'hapi-session-dsh', resumeSessionId: 'dsh-session-1', startedBy: 'terminal', startingMode: 'remote', workingDirectory: '/tmp/project' })
-        expect(harness.bootstrapOptions[0]!.metadataOverrides).toEqual({ capabilities: { modelCatalogLaunch: false, modelRelay: false, modelCatalogRoutes: false } })
+        expect(harness.bootstrapOptions[0]!.metadataOverrides).toEqual({
+            capabilities: { modelCatalogLaunch: false, modelRelay: false, modelCatalogRoutes: false, conversationHistory: { deleteMessage: true } }
+        })
     })
 
     it('a wrapper the runner started says it can take the hub\'s plan even when none came at the start; one started from a terminal says it cannot — and what the hub row remembers is replaced', async () => {
@@ -642,7 +655,14 @@ describe('runDsh', () => {
         const mutators = harness.session.updateMetadata.mock.calls.map((call) => call[0] as (metadata: Record<string, unknown>) => Record<string, unknown>)
         expect(mutators.length).toBeGreaterThan(0)
         expect(mutators[0]({ capabilities: { terminal: true, modelCatalogLaunch: false, modelRelay: false }, flavor: 'dsh' })).toEqual({
-            capabilities: { terminal: true, modelCatalogLaunch: true, modelRelay: true, modelCatalogRoutes: true, dshDurableDelivery: true },
+            capabilities: {
+                terminal: true,
+                modelCatalogLaunch: true,
+                modelRelay: true,
+                modelCatalogRoutes: true,
+                dshDurableDelivery: true,
+                conversationHistory: { deleteMessage: true }
+            },
             flavor: 'dsh',
         })
 
@@ -658,7 +678,14 @@ describe('runDsh', () => {
         const terminalMutators = harness.session.updateMetadata.mock.calls.map((call) => call[0] as (metadata: Record<string, unknown>) => Record<string, unknown>)
         expect(terminalMutators.length).toBeGreaterThan(0)
         expect(terminalMutators[0]({ capabilities: { terminal: true, modelCatalogLaunch: true, modelRelay: true }, flavor: 'dsh' })).toEqual({
-            capabilities: { terminal: true, modelCatalogLaunch: false, modelRelay: false, modelCatalogRoutes: false, dshDurableDelivery: true },
+            capabilities: {
+                terminal: true,
+                modelCatalogLaunch: false,
+                modelRelay: false,
+                modelCatalogRoutes: false,
+                dshDurableDelivery: true,
+                conversationHistory: { deleteMessage: true }
+            },
             flavor: 'dsh',
         })
     })

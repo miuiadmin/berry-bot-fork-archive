@@ -74,7 +74,14 @@ type DshProjcache = {
     record?: { rows?: Record<string, ProjcacheRow> }
 }
 
-type DshLogEvent = { type: string; seq?: number; time?: number; data?: unknown }
+type DshLogEvent = {
+    type: string
+    seq?: number
+    time?: number
+    data?: unknown
+    surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number }
+    sourceEventSeqs?: number[]
+}
 
 /** Folded transcript row — the agent/user payload shapes `convertAgentMessage`
  * produces for the live stream, wrapped the way the other importers do. */
@@ -367,7 +374,35 @@ export function listDshSessionSummaries(env: NodeJS.ProcessEnv = process.env, ho
 // Transcript folding
 // ---------------------------------------------------------------------------
 
-const FOLDABLE_EVENT_TYPES = new Set(['user/message', 'assistant/message', 'tool/call', 'tool/result', 'turn/end'])
+const FOLDABLE_EVENT_TYPES = new Set([
+    'system/message',
+    'developer/message',
+    'user/message',
+    'assistant/message',
+    'tool/call',
+    'tool/result',
+    'turn/end'
+])
+
+const SURFACE_EVENT_TYPES = new Set([
+    'system/message',
+    'developer/message',
+    'user/message',
+    'assistant/message',
+    'tool/result'
+])
+
+function isReplaceOp(op: unknown): op is { op: 'replace'; startSeq: number; endSeq: number } {
+    const rec = asRecord(op)
+    return rec !== null
+        && rec.op === 'replace'
+        && typeof rec.startSeq === 'number'
+        && Number.isSafeInteger(rec.startSeq)
+        && rec.startSeq >= 0
+        && typeof rec.endSeq === 'number'
+        && Number.isSafeInteger(rec.endSeq)
+        && rec.endSeq >= 0
+}
 
 /**
  * Imported rows are identified by `<flavor>:<nativeId>:` + a position, which
@@ -401,8 +436,17 @@ function textOfBlocks(blocks: unknown, imagePlaceholder: string): { text: string
     return { text: parts.join(''), images }
 }
 
+type FoldedEntry = {
+    message: DshFoldedMessage
+    seq?: number
+    callId?: string
+    userText?: string
+}
+
 class TranscriptFold {
-    private readonly messages: DshFoldedMessage[] = []
+    private entries: FoldedEntry[] = []
+    private readonly surfaceNodes: number[] = []
+    private readonly surfaceCallIdsBySeq = new Map<number, string[]>()
     private chars = 0
     private fallbackSeq = 0
     private lastUserMessage: string | null = null
@@ -418,10 +462,92 @@ class TranscriptFold {
         private readonly limits: { maxChars: number; maxMessages: number }
     ) {}
 
+    private trackSurface(event: DshLogEvent): number[] | null {
+        if (!SURFACE_EVENT_TYPES.has(event.type) || typeof event.seq !== 'number') return null
+        const op = event.surfaceOp ?? 'append'
+        if (op === 'append') {
+            this.surfaceNodes.push(event.seq)
+            return null
+        }
+        if (!isReplaceOp(op)) return null
+        const startIdx = this.surfaceNodes.indexOf(op.startSeq)
+        const endIdx = this.surfaceNodes.indexOf(op.endSeq)
+        if (startIdx >= 0 && endIdx >= startIdx) {
+            const shadowed = this.surfaceNodes.slice(startIdx, endIdx + 1)
+            this.surfaceNodes.splice(startIdx, endIdx - startIdx + 1, event.seq)
+            return shadowed
+        }
+        // Fallback when earlier fixtures omitted surfaceOp or had partial ranges.
+        const shadowed: number[] = []
+        if (Array.isArray(event.sourceEventSeqs) && event.sourceEventSeqs.length > 0) {
+            shadowed.push(...event.sourceEventSeqs)
+        } else {
+            for (let s = op.startSeq; s <= op.endSeq; s += 1) shadowed.push(s)
+        }
+        this.surfaceNodes.push(event.seq)
+        return shadowed
+    }
+
+    private applyDeletionShadow(shadowed: readonly number[], sourceEventSeqs?: readonly number[]): void {
+        const deletedSeqs = new Set<number>(shadowed)
+        if (sourceEventSeqs) {
+            for (const seq of sourceEventSeqs) {
+                if (typeof seq === 'number' && Number.isSafeInteger(seq)) deletedSeqs.add(seq)
+            }
+        }
+        if (deletedSeqs.size === 0) return
+
+        const minDeletedSeq = Math.min(...deletedSeqs)
+        const maxDeletedSeq = Math.max(...deletedSeqs)
+        const deletedCallIds = new Set<string>()
+        for (const seq of deletedSeqs) {
+            const callIds = this.surfaceCallIdsBySeq.get(seq)
+            if (callIds) {
+                for (const id of callIds) deletedCallIds.add(id)
+            }
+        }
+        // Also collect tool/call callIds whose non-surface seq fell inside the deleted span.
+        for (const entry of this.entries) {
+            if (entry.callId && entry.seq !== undefined && entry.seq >= minDeletedSeq && entry.seq <= maxDeletedSeq) {
+                deletedCallIds.add(entry.callId)
+            }
+        }
+
+        for (const callId of deletedCallIds) {
+            this.openCalls.delete(callId)
+            this.resultsSeen.delete(callId)
+        }
+
+        this.entries = this.entries.filter((entry) => {
+            if (entry.seq !== undefined && deletedSeqs.has(entry.seq)) return false
+            if (entry.callId && deletedCallIds.has(entry.callId)) return false
+            return true
+        })
+
+        let nextLastUser: string | null = null
+        for (const entry of this.entries) {
+            if (entry.userText !== undefined) nextLastUser = entry.userText
+        }
+        this.lastUserMessage = nextLastUser
+    }
+
     push(event: DshLogEvent): void {
         if (this.exceeded || !FOLDABLE_EVENT_TYPES.has(event.type)) return
+        const shadowed = this.trackSurface(event)
         const data = asRecord(event.data)
         switch (event.type) {
+            case 'system/message':
+                break
+            case 'developer/message': {
+                const msg = asRecord(data?.message)
+                const isEmptyDeletion = msg?.role === 'developer'
+                    && Array.isArray(msg.content)
+                    && msg.content.length === 0
+                if (isEmptyDeletion && shadowed !== null) {
+                    this.applyDeletionShadow(shadowed, event.sourceEventSeqs)
+                }
+                break
+            }
             case 'user/message': {
                 // Only operator turns. DSH logs injected context under the
                 // same event (runtime-context, skill-catalog, agent-instructions,
@@ -430,16 +556,21 @@ class TranscriptFold {
                 const { text, images } = textOfBlocks(data?.content, '[image]')
                 if (!text.trim() && images === 0) break
                 this.lastUserMessage = text
-                this.add(event, 0, text.length, { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli' } })
+                this.add(event, 0, text.length, { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli' } }, { userText: text })
                 break
             }
             case 'assistant/message': {
                 const message = asRecord(data?.message)
                 const blocks = message?.content
                 if (!Array.isArray(blocks)) break
+                const declaredCallIds: string[] = []
                 let index = 0
                 for (const block of blocks) {
                     const record = asRecord(block)
+                    if (record?.type === 'tool-call' && typeof record.id === 'string' && record.id.length > 0) {
+                        declaredCallIds.push(record.id)
+                        continue
+                    }
                     const text = typeof record?.text === 'string' ? record.text : ''
                     if (text.length === 0) continue
                     if (record?.type === 'reasoning') {
@@ -452,6 +583,9 @@ class TranscriptFold {
                     }
                     index += 1
                 }
+                if (typeof event.seq === 'number' && declaredCallIds.length > 0) {
+                    this.surfaceCallIdsBySeq.set(event.seq, declaredCallIds)
+                }
                 break
             }
             case 'tool/call': {
@@ -463,17 +597,20 @@ class TranscriptFold {
                     try { input = JSON.parse(input) } catch { /* opaque model output kept as text */ }
                 }
                 this.openCalls.add(callId)
-                this.add(event, 0, name.length + (typeof input === 'string' ? input.length : 64), agentContent({ type: 'tool-call', name, callId, input, status: 'in_progress' }, { sentFrom: 'cli' }))
+                this.add(event, 0, name.length + (typeof input === 'string' ? input.length : 64), agentContent({ type: 'tool-call', name, callId, input, status: 'in_progress' }, { sentFrom: 'cli' }), { callId })
                 break
             }
             case 'tool/result': {
                 const result = asRecord(data?.message)
                 const callId = asString(result?.toolCallId)
+                if (typeof event.seq === 'number' && callId) {
+                    this.surfaceCallIdsBySeq.set(event.seq, [callId])
+                }
                 if (!callId || this.resultsSeen.has(callId)) break
                 this.resultsSeen.add(callId)
                 this.openCalls.delete(callId)
                 const { text } = textOfBlocks(result?.content, '[image]')
-                this.add(event, 0, text.length, agentContent({ type: 'tool-call-result', callId, output: text, is_error: result?.isError === true }, { sentFrom: 'cli' }))
+                this.add(event, 0, text.length, agentContent({ type: 'tool-call-result', callId, output: text, is_error: result?.isError === true }, { sentFrom: 'cli' }), { callId })
                 break
             }
             case 'turn/end': {
@@ -491,18 +628,29 @@ class TranscriptFold {
         }
     }
 
-    private add(event: DshLogEvent, index: number, textLength: number, content: DshFoldedMessage['content']): void {
+    private add(
+        event: DshLogEvent,
+        index: number,
+        textLength: number,
+        content: DshFoldedMessage['content'],
+        meta?: { callId?: string; userText?: string }
+    ): void {
         this.chars += textLength + 192
-        if (this.chars > this.limits.maxChars || this.messages.length >= this.limits.maxMessages) {
+        if (this.chars > this.limits.maxChars || this.entries.length >= this.limits.maxMessages) {
             this.exceeded = true
             return
         }
         this.fallbackSeq += 1
         const createdAt = typeof event.time === 'number' ? event.time : undefined
-        this.messages.push({
-            localId: localId(this.nativeId, event, index, { seq: this.fallbackSeq }),
-            ...(createdAt !== undefined ? { createdAt } : {}),
-            content
+        this.entries.push({
+            message: {
+                localId: localId(this.nativeId, event, index, { seq: this.fallbackSeq }),
+                ...(createdAt !== undefined ? { createdAt } : {}),
+                content
+            },
+            ...(typeof event.seq === 'number' ? { seq: event.seq } : {}),
+            ...(meta?.callId ? { callId: meta.callId } : {}),
+            ...(meta?.userText !== undefined ? { userText: meta.userText } : {})
         })
     }
 
@@ -510,11 +658,12 @@ class TranscriptFold {
      * failed mid-tool) with a synthetic failed result right after the call,
      * so no imported card spins forever. */
     finalize(): { messages: DshFoldedMessage[]; lastUserMessage: string | null; exceeded: boolean } {
+        const messages = this.entries.map((entry) => entry.message)
         if (this.exceeded || this.openCalls.size === 0) {
-            return { messages: this.messages, lastUserMessage: this.lastUserMessage, exceeded: this.exceeded }
+            return { messages, lastUserMessage: this.lastUserMessage, exceeded: this.exceeded }
         }
         const output: DshFoldedMessage[] = []
-        for (const message of this.messages) {
+        for (const message of messages) {
             output.push(message)
             const data = (message.content as { content?: { data?: { type?: string; callId?: string } } }).content?.data
             if (data?.type !== 'tool-call' || !data.callId || !this.openCalls.has(data.callId)) continue
